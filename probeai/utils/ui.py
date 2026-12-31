@@ -341,7 +341,7 @@ def progress_card(query_preview: str, steps: List[Dict[str, Any]], elapsed_s: fl
     body = "<ul>" + "".join(lines) + "</ul>" if lines else f"<p>{pe('REFRESH')} Analyzing request...</p>"
     q = esc(query_preview[:90])
     return (
-        f"<h3>{pe('BRAIN')} Thinking...</h3>"
+        f"<h3>{pe('SPARKLES')} Thinking...</h3>"
         f"<p><i>{q}</i></p>"
         f"{body}"
         f"<p>{pe('TIMER')} {elapsed_s:.1f}s</p>"
