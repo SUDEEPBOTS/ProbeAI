@@ -20,7 +20,7 @@ from ...utils.ui import answer_card, progress_card
 logger = logging.getLogger(__name__)
 
 _GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-_MAX_TOOL_ROUNDS = 4
+_MAX_TOOL_ROUNDS = 6
 _MEM_TTL_SEC = 1800.0
 _MAX_MEM_TURNS = 10
 _MAX_MEM_USERS = 500
@@ -414,6 +414,8 @@ async def _call_groq(
     api_key: str,
     models: List[str],
     messages: List[Dict[str, Any]],
+    *,
+    allow_tools: bool = True,
 ) -> Tuple[Optional[Dict[str, Any]], str]:
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     last_err = "AI service unavailable."
@@ -421,11 +423,15 @@ async def _call_groq(
         payload: Dict[str, Any] = {
             "model": model,
             "messages": messages,
-            "tools": _TOOLS_SCHEMA,
-            "tool_choice": "auto",
             "temperature": 0.3,
             "max_tokens": 1400 if "gpt-oss" in model else 900,
         }
+        if allow_tools:
+            payload["tools"] = _TOOLS_SCHEMA
+            payload["tool_choice"] = "auto"
+        else:
+            payload["tools"] = _TOOLS_SCHEMA
+            payload["tool_choice"] = "none"
         if "gpt-oss" in model:
             payload["reasoning_effort"] = "medium"
         try:
@@ -601,7 +607,20 @@ async def _run_agent(
                     "content": json.dumps(res, ensure_ascii=False)[:3600],
                 })
         else:
-            final_text = "Reached maximum reasoning steps. Try narrowing the query."
+            messages.append({
+                "role": "user",
+                "content": "Using only the tool results already collected above, write a clear, concise final answer right now.",
+            })
+            synth_msg, _ = await _call_groq(
+                router.http,
+                cfg.groq_api_key,
+                models,
+                messages,
+                allow_tools=False,
+            )
+            final_text = str((synth_msg or {}).get("content") or "").strip()
+            if not final_text:
+                final_text = "Collected sources below, please try a more specific question for a summary."
 
         if not final_text:
             final_text = "No response generated. Please rephrase your question."
