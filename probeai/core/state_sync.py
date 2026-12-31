@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import sqlite3
@@ -9,19 +10,29 @@ import zlib
 from pathlib import Path
 from typing import Optional
 
-import httpx
-
 logger = logging.getLogger(__name__)
 
+_MAX_RESTORE_BYTES = 64 * 1024 * 1024
+_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS bot_state_snapshots (
+    bot_name TEXT PRIMARY KEY,
+    blob BYTEA NOT NULL,
+    digest TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)
+"""
 
-def _sync_cfg(bot_name: str) -> tuple[str, str]:
-    url = os.getenv("STATE_SYNC_URL", "").strip().rstrip("/")
-    tok = os.getenv("STATE_SYNC_TOKEN", "").strip()
-    if not url or not tok:
-        return "", ""
-    if not url.startswith("https://"):
-        return "", ""
-    return f"{url}/snap/{bot_name}", tok
+
+def _db_dsn() -> str:
+    dsn = (os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL") or "").strip()
+    if not dsn:
+        return ""
+    if not dsn.startswith(("postgres://", "postgresql://")):
+        return ""
+    if "sslmode=" not in dsn and "localhost" not in dsn and "127.0.0.1" not in dsn:
+        sep = "&" if "?" in dsn else "?"
+        dsn = f"{dsn}{sep}sslmode=require"
+    return dsn
 
 
 def _backup_and_compress(db_path: str) -> bytes:
@@ -42,9 +53,6 @@ def _backup_and_compress(db_path: str) -> bytes:
             os.unlink(tmp_name)
         except OSError:
             pass
-
-
-_MAX_RESTORE_BYTES = 64 * 1024 * 1024
 
 
 def _decompress_and_restore(blob: bytes, db_path: str) -> bool:
@@ -92,50 +100,71 @@ def _decompress_and_restore(blob: bytes, db_path: str) -> bool:
         return False
 
 
+def _pg_pull_sync(dsn: str, bot_name: str) -> Optional[bytes]:
+    import psycopg
+
+    with psycopg.connect(dsn, connect_timeout=12) as conn:
+        with conn.cursor() as cur:
+            cur.execute(_TABLE_SQL)
+            cur.execute(
+                "SELECT blob FROM bot_state_snapshots WHERE bot_name = %s",
+                (bot_name,),
+            )
+            row = cur.fetchone()
+        conn.commit()
+        if not row or not row[0]:
+            return None
+        return bytes(row[0])
+
+
+def _pg_push_sync(dsn: str, bot_name: str, blob: bytes, digest: str) -> None:
+    import psycopg
+
+    with psycopg.connect(dsn, connect_timeout=12) as conn:
+        with conn.cursor() as cur:
+            cur.execute(_TABLE_SQL)
+            cur.execute(
+                "INSERT INTO bot_state_snapshots (bot_name, blob, digest, updated_at) "
+                "VALUES (%s, %s, %s, NOW()) "
+                "ON CONFLICT (bot_name) DO UPDATE "
+                "SET blob = EXCLUDED.blob, digest = EXCLUDED.digest, updated_at = NOW()",
+                (bot_name, blob, digest),
+            )
+        conn.commit()
+
+
 class StateSync:
     def __init__(self, db_path: str, bot_name: str, interval_sec: float = 20.0) -> None:
         self.db_path = db_path
         self.bot_name = bot_name
-        self.interval_sec = interval_sec
-        self._endpoint, self._token = _sync_cfg(bot_name)
-        self._last_digest: int = 0
+        self.interval_sec = max(15.0, float(interval_sec))
+        self._dsn = _db_dsn()
+        self._last_digest: str = ""
         self._dirty: bool = False
         self._task: Optional[asyncio.Task] = None
-        self._client: Optional[httpx.AsyncClient] = None
 
     @property
     def enabled(self) -> bool:
-        return bool(self._endpoint and self._token)
+        return bool(self._dsn)
 
     def mark_dirty(self) -> None:
         self._dirty = True
-
-    def _get_client(self) -> httpx.AsyncClient:
-        if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=6.0), follow_redirects=False)
-        return self._client
 
     async def pull(self) -> bool:
         if not self.enabled:
             return False
         try:
-            r = await self._get_client().get(
-                self._endpoint,
-                headers={"Authorization": f"Bearer {self._token}"},
-            )
-            if r.status_code == 404:
-                logger.info("No remote state snapshot yet for %s", self.bot_name)
+            blob = await asyncio.to_thread(_pg_pull_sync, self._dsn, self.bot_name)
+            if not blob:
+                logger.info("No remote Postgres state yet for %s", self.bot_name)
                 return False
-            if r.status_code != 200 or not r.content:
-                logger.warning("State pull failed for %s: HTTP %d", self.bot_name, r.status_code)
-                return False
-            ok = await asyncio.to_thread(_decompress_and_restore, r.content, self.db_path)
-            if ok:
-                self._last_digest = zlib.crc32(r.content)
-                logger.info("Restored %s state from Cloudflare KV (%d bytes)", self.bot_name, len(r.content))
-            else:
-                logger.warning("Remote snapshot for %s failed integrity check", self.bot_name)
-            return ok
+            restored = await asyncio.to_thread(_decompress_and_restore, blob, self.db_path)
+            if restored:
+                self._last_digest = hashlib.sha256(blob).hexdigest()
+                logger.info("Restored %s state from Supabase Postgres (%d bytes)", self.bot_name, len(blob))
+                return True
+            logger.warning("Remote Postgres state for %s failed integrity check", self.bot_name)
+            return False
         except Exception as exc:
             logger.warning("State pull error for %s: %s", self.bot_name, type(exc).__name__)
             return False
@@ -145,27 +174,18 @@ class StateSync:
             return False
         try:
             blob = await asyncio.to_thread(_backup_and_compress, self.db_path)
-            digest = zlib.crc32(blob)
-            if not force and not self._dirty and digest == self._last_digest:
-                return False
-            if not force and digest == self._last_digest:
-                self._dirty = False
-                return False
-            r = await self._get_client().put(
-                self._endpoint,
-                headers={
-                    "Authorization": f"Bearer {self._token}",
-                    "Content-Type": "application/octet-stream",
-                },
-                content=blob,
-            )
-            if r.status_code in {200, 204}:
-                self._last_digest = digest
-                self._dirty = False
-                logger.debug("Synced %s state to Cloudflare KV (%d bytes)", self.bot_name, len(blob))
-                return True
-            logger.warning("State push failed for %s: HTTP %d", self.bot_name, r.status_code)
+        except Exception as exc:
+            logger.warning("State snapshot error for %s: %s", self.bot_name, type(exc).__name__)
             return False
+        digest = hashlib.sha256(blob).hexdigest()
+        if not force and digest == self._last_digest:
+            return False
+        try:
+            await asyncio.to_thread(_pg_push_sync, self._dsn, self.bot_name, blob, digest)
+            self._last_digest = digest
+            self._dirty = False
+            logger.debug("Synced %s state to Supabase Postgres (%d bytes)", self.bot_name, len(blob))
+            return True
         except Exception as exc:
             logger.warning("State push error for %s: %s", self.bot_name, type(exc).__name__)
             return False
@@ -189,6 +209,3 @@ class StateSync:
             self._task = None
         if self.enabled:
             await self.push(force=True)
-        if self._client is not None and not self._client.is_closed:
-            await self._client.aclose()
-            self._client = None

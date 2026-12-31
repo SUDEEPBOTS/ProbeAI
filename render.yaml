@@ -37,7 +37,5 @@ services:
         value: auto
       - key: ENABLE_RICH_MESSAGES
         value: auto
-      - key: STATE_SYNC_URL
-        sync: false
-      - key: STATE_SYNC_TOKEN
+      - key: DATABASE_URL
         sync: false

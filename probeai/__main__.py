@@ -70,7 +70,8 @@ async def _run() -> None:
             os.getenv("TAVILY_API_KEY", ""),
             os.getenv("BRAVE_SEARCH_API_KEY", ""),
             os.getenv("SERPER_API_KEY", ""),
-            os.getenv("STATE_SYNC_TOKEN", ""),
+            os.getenv("DATABASE_URL", ""),
+            os.getenv("POSTGRES_URL", ""),
         ))
         configure_emoji_mode(cfg.emoji_mode)
         configure_rich_mode(cfg.rich_mode)
