@@ -13,6 +13,12 @@ services:
         value: openai/gpt-oss-120b
       - key: GITHUB_TOKEN
         sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: BRAVE_SEARCH_API_KEY
+        sync: false
+      - key: SERPER_API_KEY
+        sync: false
       - key: SEARXNG_URL
         sync: false
       - key: OWNER_IDS

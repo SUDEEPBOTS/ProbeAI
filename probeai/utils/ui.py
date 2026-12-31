@@ -13,6 +13,10 @@ _MD_BOLD_RE = re.compile(r"\*\*([^\n*]{1,300})\*\*")
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*([^\n*]{1,200})\*(?!\*)")
 _MD_CODE_RE = re.compile(r"`([^`\n]{1,240})`")
 _MD_FENCE_RE = re.compile(r"```(?:[A-Za-z0-9_+-]*)\n?(.*?)```", re.S)
+_HEADING_RE = re.compile(r"^(#{1,4})\s+(.*)$")
+_BULLET_RE = re.compile(r"^[-*•]\s+(.*)$")
+_ORDERED_RE = re.compile(r"^\d+[.)]\s+(.*)$")
+_TABLE_SEP_RE = re.compile(r"^\|?\s*:?-{2,}:?(?:\s*\|\s*:?-{2,}:?)*\s*\|?$")
 _EMOJI_TAG_RE = re.compile(r"\[\[([A-Z0-9_]{2,24})\]\]")
 _UNICODE_TO_PE: Dict[str, str] = {
     "🚀": "FIRE",
@@ -21,6 +25,8 @@ _UNICODE_TO_PE: Dict[str, str] = {
     "💡": "SPARKLES",
     "🤖": "BOT",
     "✅": "CHECK",
+    "☑️": "CHECK",
+    "✔️": "CHECK",
     "✔": "CHECK",
     "❌": "CLOSE",
     "🚫": "BAN_BLOCK",
@@ -48,6 +54,9 @@ _UNICODE_TO_PE: Dict[str, str] = {
     "ℹ️": "INFO",
     "ℹ": "INFO",
     "🔧": "TERMINAL",
+    "🛠️": "TERMINAL",
+    "🛠": "TERMINAL",
+    "💻": "TERMINAL",
     "⚙️": "SETTINGS",
     "⚙": "SETTINGS",
     "💬": "CHAT_BUBBLE",
@@ -61,6 +70,7 @@ _UNICODE_TO_PE: Dict[str, str] = {
     "🔄": "REFRESH",
     "📌": "PIN",
     "📄": "LIST",
+    "📚": "RULES",
     "📜": "RULES",
     "📶": "PING",
     "❓": "HELP_SUPPORT",
@@ -68,6 +78,12 @@ _UNICODE_TO_PE: Dict[str, str] = {
     "👋": "SPARKLES",
     "😊": "SPARKLES",
     "😄": "SPARKLES",
+    "👍": "CHECK",
+    "🎉": "FIRE",
+    "🧠": "SPARKLES",
+    "👉": "FORWARD_ARROW",
+    "👇": "INFO",
+    "📎": "LINK",
 }
 _UNICODE_PE_RE = re.compile(
     "|".join(re.escape(k) for k in sorted(_UNICODE_TO_PE.keys(), key=len, reverse=True))
@@ -105,45 +121,124 @@ def safe_http_url(url: str) -> str:
     return raw
 
 
+def _render_inline(raw: str, stash_fn: Any) -> str:
+    s = _MD_CODE_RE.sub(lambda m: stash_fn(f"<code>{html.escape(m.group(1), quote=False)}</code>"), raw)
+    s = _MD_LINK_RE.sub(
+        lambda m: stash_fn(f'<a href="{esc(safe_http_url(m.group(2)))}">{html.escape(m.group(1), quote=False)}</a>')
+        if safe_http_url(m.group(2))
+        else html.escape(m.group(1), quote=False),
+        s,
+    )
+    s = html.escape(s, quote=False)
+    s = _MD_BOLD_RE.sub(r"<b>\1</b>", s)
+    s = _MD_ITALIC_RE.sub(r"<i>\1</i>", s)
+    return _apply_premium_emojis(s)
+
+
+def _split_table_row(line: str) -> List[str]:
+    stripped = line.strip().strip("|")
+    return [cell.strip() for cell in stripped.split("|")]
+
+
 def md_to_safe_html(text: str) -> str:
     if not text:
         return ""
-    placeholders: List[str] = []
+    placeholders: List[Tuple[str, str]] = []
     nonce = secrets.token_hex(6)
 
     def _stash(fragment: str) -> str:
-        idx = len(placeholders)
-        token = f"__PH_{nonce}_{idx}__"
+        token = f"__PH_{nonce}_{len(placeholders)}__"
         placeholders.append((token, fragment))
         return token
 
-    work = text.replace("\x00", "").strip()
+    work = text.replace("\x00", "").replace("\r\n", "\n").strip()
+    work = _MD_FENCE_RE.sub(
+        lambda m: "\n" + _stash(f"<pre>{html.escape(m.group(1).strip(chr(10)), quote=False)}</pre>") + "\n",
+        work,
+    )
 
-    def _fence_sub(m: re.Match[str]) -> str:
-        code = html.escape(m.group(1).strip("\n"), quote=False)
-        return _stash(f"<pre>{code}</pre>")
+    lines = work.split("\n")
+    blocks: List[str] = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i].strip()
+        if not ln:
+            i += 1
+            continue
+        if re.fullmatch(rf"__PH_{nonce}_\d+__", ln):
+            blocks.append(ln)
+            i += 1
+            continue
+        hm = _HEADING_RE.match(ln)
+        if hm:
+            blocks.append(f"<h4>{_render_inline(hm.group(2).strip(), _stash)}</h4>")
+            i += 1
+            continue
+        if "|" in ln and i + 1 < len(lines) and _TABLE_SEP_RE.match(lines[i + 1].strip()):
+            headers = _split_table_row(ln)
+            i += 2
+            row_items: List[str] = []
+            while i < len(lines) and "|" in lines[i].strip() and lines[i].strip():
+                cols = _split_table_row(lines[i])
+                if cols:
+                    first = _render_inline(cols[0], _stash)
+                    rest_parts: List[str] = []
+                    for idx, val in enumerate(cols[1:], 1):
+                        if not val:
+                            continue
+                        col_lbl = headers[idx] if idx < len(headers) else ""
+                        v_html = _render_inline(val, _stash)
+                        if col_lbl and len(headers) > 2:
+                            rest_parts.append(f"<i>{esc(col_lbl)}:</i> {v_html}")
+                        else:
+                            rest_parts.append(v_html)
+                    tail = " · ".join(rest_parts)
+                    row_items.append(f"<li><b>{first}</b>" + (f" — {tail}" if tail else "") + "</li>")
+                i += 1
+            if row_items:
+                blocks.append(f"<ul>{''.join(row_items)}</ul>")
+            continue
+        if _BULLET_RE.match(ln):
+            items: List[str] = []
+            while i < len(lines):
+                bm = _BULLET_RE.match(lines[i].strip())
+                if not bm:
+                    break
+                items.append(f"<li>{_render_inline(bm.group(1), _stash)}</li>")
+                i += 1
+            blocks.append(f"<ul>{''.join(items)}</ul>")
+            continue
+        if _ORDERED_RE.match(ln):
+            items = []
+            while i < len(lines):
+                om = _ORDERED_RE.match(lines[i].strip())
+                if not om:
+                    break
+                items.append(f"<li>{_render_inline(om.group(1), _stash)}</li>")
+                i += 1
+            blocks.append(f"<ol>{''.join(items)}</ol>")
+            continue
+        para_lines: List[str] = []
+        while i < len(lines):
+            cur = lines[i].strip()
+            if (
+                not cur
+                or re.fullmatch(rf"__PH_{nonce}_\d+__", cur)
+                or _HEADING_RE.match(cur)
+                or _BULLET_RE.match(cur)
+                or _ORDERED_RE.match(cur)
+                or ("|" in cur and i + 1 < len(lines) and _TABLE_SEP_RE.match(lines[i + 1].strip()))
+            ):
+                break
+            para_lines.append(_render_inline(cur, _stash))
+            i += 1
+        if para_lines:
+            blocks.append(f"<p>{'<br>'.join(para_lines)}</p>")
 
-    def _code_sub(m: re.Match[str]) -> str:
-        code = html.escape(m.group(1), quote=False)
-        return _stash(f"<code>{code}</code>")
-
-    def _link_sub(m: re.Match[str]) -> str:
-        url = safe_http_url(m.group(2))
-        label = html.escape(m.group(1), quote=False)
-        if not url:
-            return label
-        return _stash(f'<a href="{esc(url)}">{label}</a>')
-
-    work = _MD_FENCE_RE.sub(_fence_sub, work)
-    work = _MD_CODE_RE.sub(_code_sub, work)
-    work = _MD_LINK_RE.sub(_link_sub, work)
-    work = html.escape(work, quote=False)
-    work = _MD_BOLD_RE.sub(r"<b>\1</b>", work)
-    work = _MD_ITALIC_RE.sub(r"<i>\1</i>", work)
-    work = _apply_premium_emojis(work)
+    out = "\n".join(blocks)
     for token, frag in placeholders:
-        work = work.replace(token, frag)
-    return work
+        out = out.replace(token, frag)
+    return out
 
 
 def _fmt_num(val: int) -> str:

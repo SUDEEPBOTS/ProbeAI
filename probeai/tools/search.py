@@ -12,11 +12,50 @@ import httpx
 from ..core.net_guard import redact_secrets, redact_url, safe_stream_request
 
 _DDG_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="probeai-ddg")
-
 _TAG_SCRIPT_RE = re.compile(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", re.I | re.S)
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+_NSFW_DOMAIN_RE = re.compile(
+    r"(?:pornhub|xvideos|xnxx|xhamster|redtube|youporn|eporner|spankbang|chaturbate|"
+    r"onlyfans|stripchat|brazzers|bokep|beeg|tnaflix|hentai|rule34|nhentai|xvids|"
+    r"sexvid|porn|xxx|adultfriendfinder|cam4|bongacams|livejasmin|fap|nsfw)",
+    re.I,
+)
+_NSFW_TEXT_RE = re.compile(
+    r"\b(?:porn|porno|bokep|xxx|hentai|xnxx|xvideos|pornhub|eporner|xhamster|"
+    r"spankbang|redtube|youporn|chaturbate|sebokep|kongbokep|bokepov|nsfw|"
+    r"nudes?|erotic|jav|milf|camgirl|stripchat|brazzers|sex\s+videos?|adult\s+videos?)\b",
+    re.I,
+)
+
+
+def _is_clean_result(title: str, url: str, snippet: str) -> bool:
+    if _NSFW_DOMAIN_RE.search(url or ""):
+        return False
+    blob = f"{title or ''} {snippet or ''}"
+    if _NSFW_TEXT_RE.search(blob):
+        return False
+    return True
+
+
+def _filter_and_dedupe(items: List[Dict[str, str]], limit: int) -> List[Dict[str, str]]:
+    out: List[Dict[str, str]] = []
+    seen: set[str] = set()
+    for it in items:
+        url = (it.get("url") or "").strip()
+        title = (it.get("title") or "").strip()
+        snippet = (it.get("snippet") or "").strip()
+        if not url or not _is_clean_result(title, url, snippet):
+            continue
+        norm = url.lower().rstrip("/")
+        if norm in seen:
+            continue
+        seen.add(norm)
+        out.append(it)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _html_to_text(raw_html: str, limit: int = 3200) -> tuple[str, str]:
@@ -34,17 +73,39 @@ def _html_to_text(raw_html: str, limit: int = 3200) -> tuple[str, str]:
 def _ddg_text_sync(query: str, max_results: int) -> List[Dict[str, str]]:
     try:
         from ddgs import DDGS
+        is_v9 = True
     except ImportError:
         from duckduckgo_search import DDGS
-    rows: List[Dict[str, str]] = []
+        is_v9 = False
+    fetch_n = min(15, max_results + 5)
+    backends = ("brave,duckduckgo", "google,bing,duckduckgo", "auto") if is_v9 else ("auto",)
+    collected: List[Dict[str, str]] = []
     with DDGS() as ddgs:
-        for r in ddgs.text(query, max_results=max_results):
-            rows.append({
-                "title": str(r.get("title") or "")[:120],
-                "url": str(r.get("href") or r.get("url") or "")[:300],
-                "snippet": str(r.get("body") or r.get("snippet") or "")[:240],
-            })
-    return rows
+        for backend in backends:
+            try:
+                kwargs: Dict[str, Any] = {
+                    "region": "us-en",
+                    "safesearch": "on",
+                    "max_results": fetch_n,
+                }
+                if backend != "auto":
+                    kwargs["backend"] = backend
+                raw = ddgs.text(query, **kwargs)
+                rows = [
+                    {
+                        "title": str(r.get("title") or "")[:120],
+                        "url": str(r.get("href") or r.get("url") or "")[:300],
+                        "snippet": str(r.get("body") or r.get("snippet") or "")[:260],
+                    }
+                    for r in (raw or [])
+                ]
+                clean = _filter_and_dedupe(rows, max_results)
+                if clean:
+                    return clean
+                collected.extend(rows)
+            except Exception:
+                continue
+    return _filter_and_dedupe(collected, max_results)
 
 
 def _ddg_news_sync(query: str, max_results: int) -> List[Dict[str, str]]:
@@ -52,9 +113,10 @@ def _ddg_news_sync(query: str, max_results: int) -> List[Dict[str, str]]:
         from ddgs import DDGS
     except ImportError:
         from duckduckgo_search import DDGS
+    fetch_n = min(15, max_results + 4)
     rows: List[Dict[str, str]] = []
     with DDGS() as ddgs:
-        for r in ddgs.news(query, max_results=max_results):
+        for r in ddgs.news(query, region="us-en", safesearch="on", max_results=fetch_n) or []:
             rows.append({
                 "title": str(r.get("title") or "")[:120],
                 "source": str(r.get("source") or "")[:60],
@@ -62,7 +124,93 @@ def _ddg_news_sync(query: str, max_results: int) -> List[Dict[str, str]]:
                 "url": str(r.get("url") or "")[:300],
                 "snippet": str(r.get("body") or "")[:220],
             })
-    return rows
+    return _filter_and_dedupe(rows, max_results)
+
+
+async def _search_tavily(query: str, lim: int, api_key: str) -> Dict[str, Any] | None:
+    try:
+        async with httpx.AsyncClient(timeout=9.0) as c:
+            r = await c.post(
+                "https://api.tavily.com/search",
+                json={
+                    "api_key": api_key,
+                    "query": query,
+                    "search_depth": "basic",
+                    "max_results": min(10, lim + 2),
+                },
+            )
+            if r.status_code != 200:
+                return None
+            payload = r.json()
+            rows = [
+                {
+                    "title": str(it.get("title") or "")[:120],
+                    "url": str(it.get("url") or "")[:300],
+                    "snippet": str(it.get("content") or "")[:260],
+                }
+                for it in (payload.get("results") or [])
+            ]
+            items = _filter_and_dedupe(rows, lim)
+            if items:
+                return {"ok": True, "engine": "tavily", "query": query, "results": items}
+    except Exception:
+        pass
+    return None
+
+
+async def _search_brave(query: str, lim: int, api_key: str) -> Dict[str, Any] | None:
+    try:
+        async with httpx.AsyncClient(timeout=9.0) as c:
+            r = await c.get(
+                "https://api.search.brave.com/res/v1/web/search",
+                params={"q": query, "count": min(10, lim + 2), "safesearch": "strict"},
+                headers={"X-Subscription-Token": api_key, "Accept": "application/json"},
+            )
+            if r.status_code != 200:
+                return None
+            payload = r.json()
+            raw = ((payload.get("web") or {}).get("results") or [])
+            rows = [
+                {
+                    "title": str(it.get("title") or "")[:120],
+                    "url": str(it.get("url") or "")[:300],
+                    "snippet": str(it.get("description") or "")[:260],
+                }
+                for it in raw
+            ]
+            items = _filter_and_dedupe(rows, lim)
+            if items:
+                return {"ok": True, "engine": "brave", "query": query, "results": items}
+    except Exception:
+        pass
+    return None
+
+
+async def _search_serper(query: str, lim: int, api_key: str) -> Dict[str, Any] | None:
+    try:
+        async with httpx.AsyncClient(timeout=9.0) as c:
+            r = await c.post(
+                "https://google.serper.dev/search",
+                json={"q": query, "num": min(10, lim + 2), "safe": "active"},
+                headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+            )
+            if r.status_code != 200:
+                return None
+            payload = r.json()
+            rows = [
+                {
+                    "title": str(it.get("title") or "")[:120],
+                    "url": str(it.get("link") or "")[:300],
+                    "snippet": str(it.get("snippet") or "")[:260],
+                }
+                for it in (payload.get("organic") or [])
+            ]
+            items = _filter_and_dedupe(rows, lim)
+            if items:
+                return {"ok": True, "engine": "serper", "query": query, "results": items}
+    except Exception:
+        pass
+    return None
 
 
 async def web_search(query: str, *, max_results: int = 5, client: httpx.AsyncClient | None = None) -> Dict[str, Any]:
@@ -70,38 +218,53 @@ async def web_search(query: str, *, max_results: int = 5, client: httpx.AsyncCli
     if not q:
         return {"ok": False, "error": "Empty search query."}
     lim = max(1, min(8, int(max_results)))
+
+    tavily_key = os.getenv("TAVILY_API_KEY", "").strip()
+    if tavily_key:
+        res = await _search_tavily(q, lim, tavily_key)
+        if res:
+            return res
+
+    brave_key = os.getenv("BRAVE_SEARCH_API_KEY", "").strip()
+    if brave_key:
+        res = await _search_brave(q, lim, brave_key)
+        if res:
+            return res
+
+    serper_key = os.getenv("SERPER_API_KEY", "").strip()
+    if serper_key:
+        res = await _search_serper(q, lim, serper_key)
+        if res:
+            return res
+
     searx = os.getenv("SEARXNG_URL", "").strip().rstrip("/")
     if searx.startswith(("https://", "http://")):
         try:
-            owns = client is None
-            c = client or httpx.AsyncClient(timeout=8.0)
-            try:
-                r = await c.get(f"{searx}/search", params={"q": q, "format": "json"})
+            async with httpx.AsyncClient(timeout=8.0) as c:
+                r = await c.get(f"{searx}/search", params={"q": q, "format": "json", "safesearch": 2})
                 if r.status_code == 200:
                     try:
                         payload = r.json()
                     except ValueError:
                         payload = {}
-                    results = (payload.get("results") or [])[:lim] if isinstance(payload, dict) else []
-                    items = [
+                    results = (payload.get("results") or []) if isinstance(payload, dict) else []
+                    rows = [
                         {
                             "title": str(it.get("title") or "")[:120],
                             "url": str(it.get("url") or "")[:300],
-                            "snippet": str(it.get("content") or "")[:240],
+                            "snippet": str(it.get("content") or "")[:260],
                         }
                         for it in results
                     ]
+                    items = _filter_and_dedupe(rows, lim)
                     if items:
                         return {"ok": True, "engine": "searxng", "query": q, "results": items}
-            finally:
-                if owns:
-                    await c.aclose()
         except Exception:
             pass
     try:
         loop = asyncio.get_running_loop()
-        items = await asyncio.wait_for(loop.run_in_executor(_DDG_POOL, _ddg_text_sync, q, lim), timeout=10.0)
-        return {"ok": True, "engine": "duckduckgo", "query": q, "results": items}
+        items = await asyncio.wait_for(loop.run_in_executor(_DDG_POOL, _ddg_text_sync, q, lim), timeout=12.0)
+        return {"ok": True, "engine": "metasearch", "query": q, "results": items}
     except Exception as exc:
         return {"ok": False, "error": f"Search failed: {type(exc).__name__}"}
 
@@ -113,7 +276,7 @@ async def news_check(query: str, *, max_results: int = 6) -> Dict[str, Any]:
     lim = max(2, min(8, int(max_results)))
     try:
         loop = asyncio.get_running_loop()
-        items = await asyncio.wait_for(loop.run_in_executor(_DDG_POOL, _ddg_news_sync, q, lim), timeout=10.0)
+        items = await asyncio.wait_for(loop.run_in_executor(_DDG_POOL, _ddg_news_sync, q, lim), timeout=12.0)
         sources = sorted({it["source"] for it in items if it.get("source")})
         return {"ok": True, "query": q, "source_count": len(sources), "sources": sources[:6], "articles": items}
     except Exception as exc:

@@ -24,6 +24,8 @@ async def _run() -> None:
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    logging.getLogger("primp").setLevel(logging.WARNING)
+    logging.getLogger("ddgs").setLevel(logging.WARNING)
     logger = logging.getLogger("probeai")
 
     ready = False
