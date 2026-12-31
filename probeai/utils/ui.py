@@ -6,7 +6,7 @@ import secrets
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from .emoji import button, custom_emojis_active, esc, pe, small_caps
+from .emoji import VERIFIED_EMOJIS, button, custom_emojis_active, esc, pe, small_caps
 
 _MD_LINK_RE = re.compile(r"\[([^\]\n]{1,120})\]\((https?://[^\s\)\"<>]{1,400})\)")
 _MD_BOLD_RE = re.compile(r"\*\*([^\n*]{1,300})\*\*")
@@ -97,8 +97,6 @@ def _apply_premium_emojis(escaped_html: str) -> str:
 
     def _tag_sub(m: re.Match[str]) -> str:
         key = m.group(1)
-        from .emoji import VERIFIED_EMOJIS
-
         if key in VERIFIED_EMOJIS:
             return pe(key)
         return ""
@@ -236,7 +234,7 @@ def md_to_safe_html(text: str) -> str:
             blocks.append(f"<p>{'<br>'.join(para_lines)}</p>")
 
     out = "\n".join(blocks)
-    for token, frag in placeholders:
+    for token, frag in reversed(placeholders):
         out = out.replace(token, frag)
     return out
 
@@ -257,8 +255,8 @@ def start_card(bot_name: str, bot_username: str) -> Tuple[str, dict]:
     title = esc(bot_name or "ProbeAI")
     rich = (
         f"<h3>{pe('SPARKLES')} {title}</h3>"
-        f"<p><blockquote>Research &amp; developer assistant for live web lookup, news verification, "
-        f"repository inspection, endpoint testing, and latency diagnostics.</blockquote></p>"
+        f"<blockquote>Research &amp; developer assistant for live web lookup, news verification, "
+        f"repository inspection, endpoint testing, and latency diagnostics.</blockquote>"
         f"<details><summary>{pe('PLAY')} Quick Actions</summary>"
         f"<ul>"
         f"<li><code>/ask &lt;question&gt;</code> — Ask directly with live tool calling</li>"
@@ -359,9 +357,18 @@ def answer_card(
     raw_ans = (answer_text or "").strip()
     if len(raw_ans) > raw_limit:
         raw_ans = raw_ans[: raw_limit - 3].rstrip() + "..."
+        if raw_ans.count("```") % 2 == 1:
+            raw_ans += "\n```"
     body_html = md_to_safe_html(raw_ans)
     tool_lbl = f" · {tool_count} tool" + ("s" if tool_count != 1 else "") if tool_count else ""
     footer = f"<p>{pe('TIMER')} {elapsed_s:.1f}s{tool_lbl}</p>"
+    if len(body_html) + len(footer) > 3950:
+        shorter = raw_ans[:1000].rstrip() + "..."
+        if shorter.count("```") % 2 == 1:
+            shorter += "\n```"
+        body_html = md_to_safe_html(shorter)
+    if len(body_html) + len(footer) > 3950:
+        body_html = f"<p>{esc(raw_ans[:1000])}...</p>"
 
     src_items: List[str] = []
     seen: set[str] = set()
@@ -421,7 +428,7 @@ def repo_card(data: Dict[str, Any]) -> Tuple[str, dict]:
     status = "Archived" if r.get("archived") else "Active"
     rich = (
         f"<h3>{pe('DATABASE')} {esc(r['name'])}</h3>"
-        f"<p><blockquote>{desc}</blockquote></p>"
+        f"<blockquote>{desc}</blockquote>"
         f"<ul>"
         f"<li>{pe('STAR')} Stars: <b>{_fmt_num(r['stars'])}</b> · Forks: <b>{_fmt_num(r['forks'])}</b> · Issues: <b>{_fmt_num(r['open_issues'])}</b></li>"
         f"<li>{pe('TERMINAL')} Language: <code>{esc(r['language'])}</code> · License: <code>{esc(r['license'])}</code></li>"

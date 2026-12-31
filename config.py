@@ -92,6 +92,9 @@ class Config:
             api_scheme == "http" and api_host in {"127.0.0.1", "localhost", "::1"}
         ):
             raise ValueError("BOT_API_BASE must use https://")
+        for hdr_val in (self.email_from, self.email_reply_to):
+            if any(c in hdr_val for c in ("\r", "\n", "\x00")):
+                raise ValueError("Email header config contains invalid control characters.")
 
     @classmethod
     def from_env(cls, load_file: bool = True) -> "Config":

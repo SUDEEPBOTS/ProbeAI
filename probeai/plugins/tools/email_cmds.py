@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import re
 import secrets
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...core.plugin_loader import CallbackContext, CommandContext, PluginRegistry
+from ...core.safety import is_blocked_query
 from ...tools.email_tools import (
     is_valid_email,
     list_received_emails,
@@ -16,7 +18,30 @@ from ...utils.emoji import button, esc, pe, small_caps
 
 _DRAFT_TTL_SEC = 600.0
 _MAX_DRAFTS = 100
+_RATE_WINDOW_SEC = 600.0
+_RATE_LIMIT_MAX = 5
 _DRAFTS: Dict[str, Dict[str, Any]] = {}
+_SEND_SLOTS: List[float] = []
+
+
+def reserve_email_slot() -> Optional[float]:
+    now = time.monotonic()
+    _SEND_SLOTS[:] = [ts for ts in _SEND_SLOTS if (now - ts) < _RATE_WINDOW_SEC]
+    if len(_SEND_SLOTS) >= _RATE_LIMIT_MAX:
+        return None
+    _SEND_SLOTS.append(now)
+    return now
+
+
+def release_email_slot(slot: float) -> None:
+    try:
+        _SEND_SLOTS.remove(slot)
+    except ValueError:
+        pass
+
+
+def _clean_subject(val: str) -> str:
+    return re.sub(r"[\r\n\x00]+", " ", (val or "")).strip()[:180]
 
 
 def _prune_drafts() -> None:
@@ -35,13 +60,17 @@ def create_email_draft(owner_uid: int, to_addr: str, subject: str, body_text: st
     to_clean = (to_addr or "").strip()
     if not is_valid_email(to_clean):
         return None, "Invalid recipient email address."
-    subj = (subject or "").strip()[:180]
+    subj = _clean_subject(subject)
     body = (body_text or "").strip()[:4000]
     if not subj:
         return None, "Email subject cannot be empty."
     if not body:
         return None, "Email body cannot be empty."
-    draft_id = secrets.token_hex(4)
+    if is_blocked_query(f"{subj} {body}"):
+        return None, "Blocked: explicit or abusive content is not allowed."
+    draft_id = secrets.token_hex(8)
+    while draft_id in _DRAFTS:
+        draft_id = secrets.token_hex(8)
     _DRAFTS[draft_id] = {
         "owner_uid": int(owner_uid),
         "to": to_clean,
@@ -54,7 +83,9 @@ def create_email_draft(owner_uid: int, to_addr: str, subject: str, body_text: st
 
 def draft_card(draft_id: str, from_addr: str) -> Tuple[str, dict]:
     d = _DRAFTS[draft_id]
-    preview = esc(d["body"][:900])
+    raw_body = d["body"]
+    preview_raw = raw_body[:900] + ("..." if len(raw_body) > 900 else "")
+    preview = esc(preview_raw)
     rich = (
         f"<h3>{pe('INFO')} Confirm Email</h3>"
         f"<ul>"
@@ -125,7 +156,7 @@ async def _cmd_mail(ctx: CommandContext) -> None:
     if not ctx.config.resend_api_key:
         await ctx.reply(f"<p>{pe('WARNING')} Email is not configured yet.</p>", rich=True)
         return
-    raw = " ".join(ctx.args).strip()
+    raw = re.sub(r"^/mail(?:@\w+)?\s*", "", ctx.raw_text or "", count=1, flags=re.I).strip()
     parts = [p.strip() for p in raw.split("|", 2)]
     if len(parts) < 3:
         await ctx.reply(
@@ -179,6 +210,9 @@ async def _cb_mail(ctx: CallbackContext) -> None:
     if ctx.user_id not in cfg.owner_ids:
         await ctx.answer("Owner only.", show_alert=True)
         return
+    if ctx.is_group:
+        await ctx.answer("Use private chat for email actions.", show_alert=True)
+        return
     parts = ctx.data.split(":", 2)
     action = parts[1] if len(parts) > 1 else ""
     arg = parts[2] if len(parts) > 2 else ""
@@ -209,6 +243,10 @@ async def _cb_mail(ctx: CallbackContext) -> None:
         return
 
     if action == "send":
+        slot = reserve_email_slot()
+        if slot is None:
+            await ctx.answer("Rate limit: max 5 emails per 10 minutes.", show_alert=True)
+            return
         _DRAFTS.pop(arg, None)
         await ctx.answer("Sending...")
         res = await send_email(
@@ -220,31 +258,32 @@ async def _cb_mail(ctx: CallbackContext) -> None:
             body_text=draft["body"],
             reply_to=cfg.email_reply_to,
         )
-        if res.get("ok"):
-            rich = (
-                f"<h3>{pe('CHECK')} Email Sent</h3>"
-                f"<ul>"
-                f"<li><b>To:</b> <code>{esc(res['to'])}</code></li>"
-                f"<li><b>Subject:</b> {esc(res['subject'])}</li>"
-                f"<li><b>ID:</b> <code>{esc(res['id'])}</code></li>"
-                f"</ul>"
-            )
-            kb = {
-                "inline_keyboard": [
-                    [button(small_caps("view sent"), callback_data=f"mail:sent:{ctx.user_id}", icon="INFO", style="primary")]
-                ]
-            }
-            await ctx.edit(rich, kb)
-        else:
+        if not res.get("ok"):
+            release_email_slot(slot)
             await ctx.edit(f"<p>{pe('WARNING')} {esc(res.get('error', 'Failed to send email.'))}</p>", None)
+            return
+        rich = (
+            f"<h3>{pe('CHECK')} Email Sent</h3>"
+            f"<ul>"
+            f"<li><b>To:</b> <code>{esc(res['to'])}</code></li>"
+            f"<li><b>Subject:</b> {esc(res['subject'])}</li>"
+            f"<li><b>ID:</b> <code>{esc(res['id'])}</code></li>"
+            f"</ul>"
+        )
+        kb = {
+            "inline_keyboard": [
+                [button(small_caps("view sent"), callback_data=f"mail:sent:{ctx.user_id}", icon="INFO", style="primary")]
+            ]
+        }
+        await ctx.edit(rich, kb)
         return
 
     await ctx.answer()
 
 
 def setup(registry: PluginRegistry) -> None:
-    registry.command("mail", description="Draft and send an email (owner only)", owner_only=True)(_cmd_mail)
-    registry.command("sent", description="View sent emails & delivery status (owner only)", owner_only=True)(_cmd_sent)
-    registry.command("inbox", description="Check received email replies (owner only)", owner_only=True)(_cmd_inbox)
-    registry.command("readmail", description="Read a received email by ID (owner only)", owner_only=True)(_cmd_readmail)
+    registry.command("mail", description="Draft and send an email (owner DM only)", owner_only=True, dm_only=True)(_cmd_mail)
+    registry.command("sent", description="View sent emails & delivery status (owner DM only)", owner_only=True, dm_only=True)(_cmd_sent)
+    registry.command("inbox", description="Check received email replies (owner DM only)", owner_only=True, dm_only=True)(_cmd_inbox)
+    registry.command("readmail", description="Read a received email by ID (owner DM only)", owner_only=True, dm_only=True)(_cmd_readmail)
     registry.callback("mail:")(_cb_mail)

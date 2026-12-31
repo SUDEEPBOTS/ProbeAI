@@ -97,7 +97,6 @@ class TelegramAPIError(Exception):
             or "editrichmessage" in desc
             or "rich_message" in desc
             or "inputrichmessage" in desc
-            or "message text is empty" in desc
             or ("blocks" in desc and "required" in desc)
         ):
             return True
@@ -345,7 +344,9 @@ class TelegramAPI:
             try:
                 return await self._call_with_emoji_fallback("sendRichMessage", params)
             except TelegramAPIError as exc:
-                if exc.is_rich_unsupported_error:
+                if "message text is empty" in exc.description.lower():
+                    pass
+                elif exc.is_rich_unsupported_error:
                     disable_rich_messages_runtime(exc.description)
                 else:
                     raise
@@ -383,7 +384,9 @@ class TelegramAPI:
             try:
                 return await self._call_with_emoji_fallback("editMessageText", params)
             except TelegramAPIError as exc:
-                if exc.is_rich_unsupported_error:
+                if "message text is empty" in exc.description.lower():
+                    pass
+                elif exc.is_rich_unsupported_error:
                     disable_rich_messages_runtime(exc.description)
                 else:
                     raise

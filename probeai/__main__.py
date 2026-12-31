@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import signal
 import time
 
@@ -52,7 +53,16 @@ async def _run() -> None:
     await health.start()
 
     cfg.validate()
-    register_runtime_secrets((cfg.bot_token, cfg.groq_api_key, cfg.github_token, cfg.resend_api_key))
+    register_runtime_secrets((
+        cfg.bot_token,
+        cfg.groq_api_key,
+        cfg.github_token,
+        cfg.resend_api_key,
+        os.getenv("TAVILY_API_KEY", ""),
+        os.getenv("BRAVE_SEARCH_API_KEY", ""),
+        os.getenv("SERPER_API_KEY", ""),
+        os.getenv("STATE_SYNC_TOKEN", ""),
+    ))
     configure_emoji_mode(cfg.emoji_mode)
     configure_rich_mode(cfg.rich_mode)
 

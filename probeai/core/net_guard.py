@@ -19,11 +19,11 @@ _BLOCKED_HOSTNAMES = {
     "169.254.169.254",
 }
 _SECRET_RE = re.compile(
-    r"(?:ghp_|gho_|github_pat_|rnd_|gsk_|hf_|cfut_|cfk_|sk-|re_|vx_live_|vx_test_|AIza|AKIA|ASIA|xox[baprs]-)[A-Za-z0-9._-]{10,}"
-    r"|(?:\bBearer\s+|\bBasic\s+)[A-Za-z0-9._~+/=-]{8,}"
+    r"(?<![A-Za-z0-9_])(?:ghp_|gho_|github_pat_|rnd_|gsk_|hf_|cfut_|cfk_|sk-|re_|vx_live_|vx_test_|AIza|AKIA|ASIA|xox[baprs]-)[A-Za-z0-9._-]{10,}"
+    r"|\bBearer\s+[A-Za-z0-9._~+/=-]{12,}"
+    r"|\bBasic\s+(?=[A-Za-z0-9+/=]{16,}(?:[^A-Za-z0-9+/=]|$))[A-Za-z0-9+/]{14,}={0,2}"
     r"|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
-    re.I,
 )
 _TG_TOKEN_RE = re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b")
 _SENSITIVE_HEADERS = {

@@ -13,6 +13,7 @@ from ..core.net_guard import redact_secrets, redact_url, safe_stream_request
 from ..core.safety import is_blocked_query, is_blocked_url, is_clean_search_result
 
 _DDG_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="probeai-ddg")
+_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 _TAG_SCRIPT_RE = re.compile(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", re.I | re.S)
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
@@ -45,7 +46,8 @@ def _filter_and_dedupe(items: List[Dict[str, str]], limit: int) -> List[Dict[str
 def _html_to_text(raw_html: str, limit: int = 3200) -> tuple[str, str]:
     tm = _TITLE_RE.search(raw_html)
     title = _WS_RE.sub(" ", html.unescape(_TAG_RE.sub("", tm.group(1)))).strip()[:120] if tm else ""
-    body = _TAG_SCRIPT_RE.sub(" ", raw_html)
+    body = _COMMENT_RE.sub(" ", raw_html)
+    body = _TAG_SCRIPT_RE.sub(" ", body)
     body = re.sub(r"<(br|p|div|li|h[1-6]|tr)[^>]*>", "\n", body, flags=re.I)
     body = _TAG_RE.sub(" ", body)
     body = html.unescape(body)
@@ -62,7 +64,7 @@ def _ddg_text_sync(query: str, max_results: int) -> List[Dict[str, str]]:
         from duckduckgo_search import DDGS
         is_v9 = False
     fetch_n = min(15, max_results + 5)
-    backends = ("brave,duckduckgo", "google,bing,duckduckgo", "auto") if is_v9 else ("auto",)
+    backends = ("duckduckgo,startpage,wikipedia", "auto") if is_v9 else ("auto",)
     collected: List[Dict[str, str]] = []
     with DDGS() as ddgs:
         for backend in backends:
@@ -126,6 +128,8 @@ async def _search_tavily(query: str, lim: int, api_key: str) -> Dict[str, Any] |
             if r.status_code != 200:
                 return None
             payload = r.json()
+            if not isinstance(payload, dict):
+                return None
             rows = [
                 {
                     "title": str(it.get("title") or "")[:120],
@@ -153,7 +157,10 @@ async def _search_brave(query: str, lim: int, api_key: str) -> Dict[str, Any] | 
             if r.status_code != 200:
                 return None
             payload = r.json()
-            raw = ((payload.get("web") or {}).get("results") or [])
+            if not isinstance(payload, dict):
+                return None
+            web_obj = payload.get("web") if isinstance(payload.get("web"), dict) else {}
+            raw = web_obj.get("results") or []
             rows = [
                 {
                     "title": str(it.get("title") or "")[:120],
@@ -181,6 +188,8 @@ async def _search_serper(query: str, lim: int, api_key: str) -> Dict[str, Any] |
             if r.status_code != 200:
                 return None
             payload = r.json()
+            if not isinstance(payload, dict):
+                return None
             rows = [
                 {
                     "title": str(it.get("title") or "")[:120],
@@ -284,17 +293,19 @@ async def fetch_page(client: httpx.AsyncClient, url: str, *, max_chars: int = 30
     )
     if err or resp is None:
         return {"ok": False, "error": err or "Fetch failed."}
+    if is_blocked_url(final_url):
+        return {"ok": False, "error": "Blocked: redirect resolved to a restricted domain."}
     ctype = resp.headers.get("content-type", "").lower()
     raw_text = body.decode("utf-8", errors="replace")
     if "html" in ctype or "<html" in raw_text[:300].lower():
-        title, text = _html_to_text(raw_text, limit=max_chars)
+        title, text = _html_to_text(raw_text, limit=max_chars * 2)
     else:
-        title, text = "", raw_text[:max_chars]
+        title, text = "", raw_text[: max_chars * 2]
     return {
         "ok": 200 <= resp.status_code < 400,
         "status": resp.status_code,
         "url": redact_url(final_url),
         "content_type": ctype[:80],
-        "title": title,
-        "text": redact_secrets(text),
+        "title": redact_secrets(title)[:120],
+        "text": redact_secrets(text)[:max_chars],
     }
