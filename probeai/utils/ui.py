@@ -22,7 +22,7 @@ _UNICODE_TO_PE: Dict[str, str] = {
     "🚀": "FIRE",
     "🔥": "FIRE",
     "✨": "SPARKLES",
-    "💡": "SPARKLES",
+    "💡": "IDEA",
     "🤖": "BOT",
     "✅": "CHECK",
     "☑️": "CHECK",
@@ -80,7 +80,7 @@ _UNICODE_TO_PE: Dict[str, str] = {
     "😄": "SPARKLES",
     "👍": "CHECK",
     "🎉": "FIRE",
-    "🧠": "SPARKLES",
+    "🧠": "BRAIN",
     "👉": "FORWARD_ARROW",
     "👇": "INFO",
     "📎": "LINK",
@@ -325,6 +325,8 @@ def progress_card(query_preview: str, steps: List[Dict[str, Any]], elapsed_s: fl
         label = esc(st.get("label", "Working"))
         detail = esc(str(st.get("detail", ""))[:60])
         ms = st.get("ms")
+        tool_icon_key = str(st.get("icon") or "")
+        tool_icon = f"{pe(tool_icon_key)} " if tool_icon_key else ""
         if state == "done":
             icon = pe("CHECK")
             suffix = f" <i>({ms} ms)</i>" if ms is not None else ""
@@ -335,11 +337,11 @@ def progress_card(query_preview: str, steps: List[Dict[str, Any]], elapsed_s: fl
             icon = pe("REFRESH")
             suffix = ""
         det = f" · <code>{detail}</code>" if detail else ""
-        lines.append(f"<li>{icon} {label}{det}{suffix}</li>")
+        lines.append(f"<li>{icon} {tool_icon}{label}{det}{suffix}</li>")
     body = "<ul>" + "".join(lines) + "</ul>" if lines else f"<p>{pe('REFRESH')} Analyzing request...</p>"
     q = esc(query_preview[:90])
     return (
-        f"<h3>{pe('SPARKLES')} Thinking...</h3>"
+        f"<h3>{pe('BRAIN')} Thinking...</h3>"
         f"<p><i>{q}</i></p>"
         f"{body}"
         f"<p>{pe('TIMER')} {elapsed_s:.1f}s</p>"
