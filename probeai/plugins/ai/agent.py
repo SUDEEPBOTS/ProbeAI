@@ -365,7 +365,7 @@ _SYSTEM_PROMPT = (
     "Never guess star counts, news status, HTTP responses, or speeds — call a tool first. "
     "Reply in the user's language using ONLY English or Hinglish (Roman script). NEVER use Devanagari/Hindi script (e.g. नमस्ते, मैं, आदि) — if the user writes in Hindi script, still reply in clean Hinglish (Roman script) or English. "
     "Format replies cleanly for mobile: use short ### headings, bullet lists (- **Label** — detail), numbered steps, and short paragraphs with blank lines between sections. NEVER output pipe Markdown tables (|---|---|). "
-    "Highlight 1-3 truly important points, terms, warnings, or key values using ==highlight== syntax (rendered as highlighted text). "
+    "Highlight 1-3 truly important points, terms, warnings, or key values using ==highlight== syntax (rendered as highlighted text), and put the main key takeaway or TL;DR inside a Markdown quote line (`> Key takeaway: ...`) so it renders as a styled colored highlight box. "
     "For long or multi-section answers, keep a crisp 1-2 line summary at the top and wrap detailed sub-sections inside:\n:::details Section Title\n- bullet points\n:::\nso the reply stays compact and expandable on mobile. "
     "If the user asks about a username, org, bot, or project name and web results are weak or empty, ALSO call github_search before saying nothing was found. Never cite irrelevant or spam pages. "
     "NEVER output keycap/number emojis (1️⃣, 2️⃣, 3️⃣) or plain Unicode emojis — use 1-3 fitting animated emoji tokens inline from this set: "

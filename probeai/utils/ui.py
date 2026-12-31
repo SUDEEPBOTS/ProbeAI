@@ -18,6 +18,7 @@ _DETAILS_OPEN_RE = re.compile(r"^:::details\s+(.+)$", re.I)
 _DETAILS_CLOSE_RE = re.compile(r"^:::$")
 _KEYCAP_RE = re.compile(r"([0-9])\ufe0f?\u20e3|🔟")
 _HEADING_RE = re.compile(r"^(#{1,4})\s+(.*)$")
+_QUOTE_RE = re.compile(r"^>\s?(.*)$")
 _BULLET_RE = re.compile(r"^[-*•]\s+(.*)$")
 _ORDERED_RE = re.compile(r"^\d+[.)]\s+(.*)$")
 _TABLE_SEP_RE = re.compile(r"^\|?\s*:?-{2,}:?(?:\s*\|\s*:?-{2,}:?)*\s*\|?$")
@@ -244,6 +245,16 @@ def md_to_safe_html(text: str) -> str:
             if row_items:
                 blocks.append(f"<ul>{''.join(row_items)}</ul>")
             continue
+        if _QUOTE_RE.match(ln):
+            q_lines: List[str] = []
+            while i < len(lines):
+                qm = _QUOTE_RE.match(lines[i].strip())
+                if not qm:
+                    break
+                q_lines.append(_render_inline(qm.group(1), _stash))
+                i += 1
+            blocks.append(f"<blockquote>{'<br>'.join(q_lines)}</blockquote>")
+            continue
         if _BULLET_RE.match(ln):
             items: List[str] = []
             while i < len(lines):
@@ -271,6 +282,7 @@ def md_to_safe_html(text: str) -> str:
                 not cur
                 or re.fullmatch(rf"__PH_{nonce}_\d+__", cur)
                 or _HEADING_RE.match(cur)
+                or _QUOTE_RE.match(cur)
                 or _BULLET_RE.match(cur)
                 or _ORDERED_RE.match(cur)
                 or ("|" in cur and i + 1 < len(lines) and _TABLE_SEP_RE.match(lines[i + 1].strip()))
