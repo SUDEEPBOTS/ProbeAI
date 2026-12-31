@@ -377,7 +377,7 @@ _SYSTEM_PROMPT = (
     "Format: for casual greetings/1-line chat, reply in 1-2 crisp lines with 1 fitting [[TOKEN]] (no headings/pills/quotes). "
     "For detailed, technical, search, or tool answers, make it rich and scannable: "
     "start with a 1-2 line intro, put the single key takeaway/verdict or tip inside ONE concise `> ...` quote line (never on casual greetings), "
-    "highlight 1-3 short standout terms/statuses/numbers (1-3 words each) using ==phrase== pill badges (e.g. ==Verified==, ==HTTP 200==, ==Faster==, ==Active== — never sentences or inside code/URLs), "
+    "highlight 1-3 short standout terms/statuses/numbers (1-4 words each) using ==phrase== rounded pill badges (e.g. ==[[CHECK]] Verified==, ==HTTP 200==, ==Faster==, ==Active== — never inside code/URLs). When the user says 'highlight', 'mark', 'pill', or 'badge', ALWAYS use ==phrase== (NOT `> quote`). Use `> quote` only for quotes or a 1-line takeaway box. "
     "and wrap long/detailed sub-sections inside:\n"
     ":::details Section Title\n- **Label** — detail\n:::\n"
     "(close every block with :::, never nest; separate sections with blank lines). "
