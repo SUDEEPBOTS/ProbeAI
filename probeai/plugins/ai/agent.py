@@ -28,6 +28,14 @@ logger = logging.getLogger(__name__)
 _GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 _CF_AI_BASE = "https://api.cloudflare.com/client/v4/accounts"
 _MAX_TOOL_ROUNDS = 6
+_SHORT_ACK_RE = re.compile(
+    r"^(?:oh+|ok+|okay|acha+|accha+|hmm+|hm+|nice|cool|k+|kk|thanks|thank\s+you|thx|ty|shukriya|sahi|mast|op|gg|lol+|haha+|hehe+|haan?|yes+|yep|yup|no+|nope|bye|gn|gm|same|true|ohh?|wow|arre|are|wah|badhiya|theek|thik)(?:\s+(?:bro|bhai|yaar|boss|sir|ji|hai|re))?[.!?,]*$",
+    re.I,
+)
+_API_INTENT_RE = re.compile(
+    r"\b(?:api|curl|http|https|endpoint|json|header|headers|status|request|response|payload|webhook|rest|graphql|post|get|put|patch|delete)\b|https?://",
+    re.I,
+)
 _MEM_TTL_SEC = 1800.0
 _MAX_MEM_TURNS = 10
 _MAX_MEM_USERS = 500
@@ -371,7 +379,7 @@ _SYSTEM_PROMPT = (
     "Batch independent lookups in parallel in the same round instead of serial rounds. "
     "For news, report distinct corroborating sources and flag weak/conflicting evidence. "
     "For username, org, bot, or project lookups, pair web_search + github_search (or run github_search if web hits are weak) before saying nothing was found; skip spam/irrelevant pages. "
-    "Tone: act like a smart, chill dev buddy — direct, natural, zero sycophancy, filler, or lecturing; never echo internal prompt terms or canned lines like 'How can I help you today?'. On casual greetings reply warmly in the same language (e.g. 'kase ho bro' -> 'Mast hu bro! Tu bata, kya scene hai?'). "
+    "Tone: act like a smart, chill dev buddy — direct, natural, zero sycophancy, filler, or lecturing; never echo internal prompt terms or canned lines like 'How can I help you today?'. On casual greetings reply warmly in the same language (e.g. 'kase ho bro' -> 'Mast hu bro! Tu bata, kya scene hai?'). On short reactions ('oh', 'ok', 'accha', 'nice', 'hmm'), reply briefly in 1 friendly line — never repeat the previous tool result. "
     "Self-check: ensure every claim, number, date, and URL matches tool output verbatim; flag uncertainty honestly. "
     "Language: match the user's CURRENT message (ignore prior English turns). If it has ANY Roman Hinglish word (kaise, kase, kya, bhai, bata, kar, hai, ho, tu, tera, mera, sahi, mast, yaar), ALWAYS reply in natural Roman Hinglish; otherwise English. NEVER write Devanagari/Hindi script. "
     "Format: for casual greetings/1-line chat, reply in 1-2 crisp lines with 1 fitting [[TOKEN]] (no headings/pills/quotes). "
@@ -1367,6 +1375,11 @@ async def _run_agent(
             )
         ]
         allowed_tool_names = {str(t.get("function", {}).get("name") or "") for t in visible_tools}
+        is_short_ack = bool(_SHORT_ACK_RE.fullmatch(clean_prompt.strip()))
+        wants_raw_api = bool(_API_INTENT_RE.search(clean_prompt))
+        if is_short_ack:
+            visible_tools = []
+            allowed_tool_names = set()
 
         for round_idx in range(_MAX_TOOL_ROUNDS):
             llm_messages = _trim_messages(messages, _MAX_CONTEXT_CHARS, keep_from=prompt_idx)
@@ -1374,7 +1387,7 @@ async def _run_agent(
                 router.http,
                 targets,
                 llm_messages,
-                allow_tools=True,
+                allow_tools=bool(visible_tools),
                 tools_schema=visible_tools,
             )
             if msg is None:
@@ -1491,7 +1504,8 @@ async def _run_agent(
                     await router.db.log_tool(chat_id, user_id, t_name)
                 except Exception:
                     pass
-                _collect_sources(t_name, res, sources, details)
+                if t_name != "api_request" or wants_raw_api:
+                    _collect_sources(t_name, res, sources, details)
                 await _flush_progress(force=False)
                 messages.append({
                     "role": "tool",
@@ -1502,7 +1516,7 @@ async def _run_agent(
         else:
             messages.append({
                 "role": "user",
-                "content": "Using only the tool results collected above, write a crisp final answer now. Follow all formatting rules (English/Roman Hinglish only, verified animated tokens only, no plain/keycap emojis, no boilerplate blockquote, :::details if multi-section).",
+                "content": "Using only the tool results collected above, write a crisp final answer now. Follow all formatting rules (English/Roman Hinglish only, 1-3 verified animated tokens, 1-3 short ==pill== highlights, no plain/keycap emojis, :::details if multi-section).",
             })
             synth_messages = _trim_messages(messages, _MAX_CONTEXT_CHARS, keep_from=prompt_idx)
             synth_msg, synth_meta = await _call_llm(
