@@ -75,6 +75,10 @@ _UNICODE_PE_RE = re.compile(
 
 
 def _apply_premium_emojis(escaped_html: str) -> str:
+    out = escaped_html
+    if custom_emojis_active():
+        out = _UNICODE_PE_RE.sub(lambda m: pe(_UNICODE_TO_PE[m.group(0)]), out)
+
     def _tag_sub(m: re.Match[str]) -> str:
         key = m.group(1)
         from .emoji import VERIFIED_EMOJIS
@@ -83,10 +87,7 @@ def _apply_premium_emojis(escaped_html: str) -> str:
             return pe(key)
         return ""
 
-    out = _EMOJI_TAG_RE.sub(_tag_sub, escaped_html)
-    if custom_emojis_active():
-        out = _UNICODE_PE_RE.sub(lambda m: pe(_UNICODE_TO_PE[m.group(0)]), out)
-    return out
+    return _EMOJI_TAG_RE.sub(_tag_sub, out)
 
 
 def safe_http_url(url: str) -> str:
