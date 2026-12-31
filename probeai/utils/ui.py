@@ -519,13 +519,15 @@ def repo_card(data: Dict[str, Any]) -> Tuple[str, dict]:
     topics = ", ".join(esc(t) for t in (r.get("topics") or [])[:6])
     topics_block = f"<details><summary>{pe('GRID')} Topics</summary><p>{topics}</p></details>" if topics else ""
     status = "Archived" if r.get("archived") else "Active"
+    status_icon = "WARNING" if r.get("archived") else "CHECK"
     rich = (
         f"<h3>{pe('DATABASE')} {esc(r['name'])}</h3>"
+        f"<p><mark>{pe(status_icon)} {status}</mark> <mark>{pe('STAR')} {_fmt_num(r['stars'])}</mark></p>"
         f"<blockquote>{desc}</blockquote>"
         f"<ul>"
         f"<li>{pe('STAR')} Stars: <b>{_fmt_num(r['stars'])}</b> · Forks: <b>{_fmt_num(r['forks'])}</b> · Issues: <b>{_fmt_num(r['open_issues'])}</b></li>"
         f"<li>{pe('TERMINAL')} Language: <code>{esc(r['language'])}</code> · License: <code>{esc(r['license'])}</code></li>"
-        f"<li>{pe('CLOCK')} Updated: <code>{esc(r['updated_at'])}</code> · Status: <b>{status}</b></li>"
+        f"<li>{pe('CLOCK')} Updated: <code>{esc(r['updated_at'])}</code></li>"
         f"{rel_line}"
         f"</ul>"
         f"{topics_block}"
@@ -577,6 +579,7 @@ def speed_card(data: Dict[str, Any]) -> Tuple[str, dict]:
     statuses = ", ".join(str(s) for s in data.get("statuses", []))
     rich = (
         f"<h3>{pe('BOLT')} Endpoint Speed Report</h3>"
+        f"<p><mark>{pe('TIMER')} {data['avg_ms']} ms avg</mark> <mark>{pe('PING')} {data['throughput_kbps']} KB/s</mark></p>"
         f"<p><code>{esc(data.get('url', ''))}</code></p>"
         f"<ul>"
         f"<li>{pe('GLOBE')} DNS Lookup: <b>{data['dns_ms']} ms</b> ({data.get('ip_count', 1)} IP)</li>"
@@ -600,9 +603,10 @@ def api_result_card(data: Dict[str, Any], owner_uid: int = 0) -> Tuple[str, dict
     hdr_esc = esc(hdr_lines[:650])
     body_text = str(data.get("body") or "(empty body)")
     body_esc = esc(body_text[:950])
+    label = "Healthy" if 200 <= status < 400 else "Error"
     rich = (
-        f"<h3>{badge} {esc(data.get('method', 'GET'))} · HTTP {status}</h3>"
-        f"<p><code>{esc(str(data.get('url', ''))[:240])}</code></p>"
+        f"<h3>{badge} {esc(data.get('method', 'GET'))} · {esc(str(data.get('url', ''))[:80])}</h3>"
+        f"<p><mark>{badge} HTTP {status} · {label}</mark></p>"
         f"<p>{pe('TIMER')} <b>{data.get('ms', 0)} ms</b> · {data.get('bytes', 0)} B · <code>{esc(data.get('http_version', ''))}</code></p>"
         f"<details><summary>{pe('LIST')} Response Headers</summary><pre>{hdr_esc}</pre></details>"
         f"<details><summary>{pe('TERMINAL')} Body Preview</summary><pre>{body_esc}</pre></details>"
@@ -614,6 +618,7 @@ def stats_card(st: Dict[str, Any], plugins: List[str], failed: int, owner_uid: i
     close_cb = f"nav:close:{owner_uid}" if owner_uid else "nav:close"
     rich = (
         f"<h3>{pe('STATS')} Runtime Summary</h3>"
+        f"<p><mark>{pe('CHECK')} Online</mark></p>"
         f"<ul>"
         f"<li>{pe('USERS_GROUP')} Tracked Chats: <b>{st.get('chats', 0)}</b></li>"
         f"<li>{pe('BOLT')} Tool Calls: <b>{st.get('tool_calls', 0)}</b></li>"
