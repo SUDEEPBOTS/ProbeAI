@@ -10,9 +10,13 @@ from .emoji import VERIFIED_EMOJIS, button, custom_emojis_active, esc, pe, small
 
 _MD_LINK_RE = re.compile(r"\[([^\]\n]{1,120})\]\((https?://[^\s\)\"<>]{1,400})\)")
 _MD_BOLD_RE = re.compile(r"\*\*([^\n*]{1,300})\*\*")
+_MD_MARK_RE = re.compile(r"==([^\n=]{1,220})==")
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*([^\n*]{1,200})\*(?!\*)")
 _MD_CODE_RE = re.compile(r"`([^`\n]{1,240})`")
 _MD_FENCE_RE = re.compile(r"```(?:[A-Za-z0-9_+-]*)\n?(.*?)```", re.S)
+_DETAILS_OPEN_RE = re.compile(r"^:::details\s+(.+)$", re.I)
+_DETAILS_CLOSE_RE = re.compile(r"^:::$")
+_KEYCAP_RE = re.compile(r"([0-9])\ufe0f?\u20e3|🔟")
 _HEADING_RE = re.compile(r"^(#{1,4})\s+(.*)$")
 _BULLET_RE = re.compile(r"^[-*•]\s+(.*)$")
 _ORDERED_RE = re.compile(r"^\d+[.)]\s+(.*)$")
@@ -84,6 +88,32 @@ _UNICODE_TO_PE: Dict[str, str] = {
     "👉": "FORWARD_ARROW",
     "👇": "INFO",
     "📎": "LINK",
+    "🔹": "SPARKLES",
+    "🔸": "SPARKLES",
+    "▪️": "FORWARD_ARROW",
+    "▪": "FORWARD_ARROW",
+    "▶️": "PLAY",
+    "▶": "PLAY",
+    "🟢": "CHECK",
+    "🔴": "CLOSE",
+    "🟡": "WARNING",
+    "🔵": "INFO",
+    "⚔️": "BOLT",
+    "⚖️": "STATS",
+    "🔑": "KEY",
+    "🧩": "GRID",
+    "⏳": "TIMER",
+    "💥": "BOLT",
+    "📋": "LIST",
+    "📖": "RULES",
+    "🗂️": "FOLDER",
+    "📁": "FOLDER",
+    "✉️": "SEND_PAPERPLANE",
+    "📧": "SEND_PAPERPLANE",
+    "🔔": "BELL_NOTIFY",
+    "📣": "MEGAPHONE",
+    "🧑‍💻": "TERMINAL",
+    "👨‍💻": "TERMINAL",
 }
 _UNICODE_PE_RE = re.compile(
     "|".join(re.escape(k) for k in sorted(_UNICODE_TO_PE.keys(), key=len, reverse=True))
@@ -91,7 +121,7 @@ _UNICODE_PE_RE = re.compile(
 
 
 def _apply_premium_emojis(escaped_html: str) -> str:
-    out = escaped_html
+    out = _KEYCAP_RE.sub(lambda m: f"{m.group(1)}." if m.group(1) else "10.", escaped_html)
     if custom_emojis_active():
         out = _UNICODE_PE_RE.sub(lambda m: pe(_UNICODE_TO_PE[m.group(0)]), out)
 
@@ -128,6 +158,7 @@ def _render_inline(raw: str, stash_fn: Any) -> str:
         s,
     )
     s = html.escape(s, quote=False)
+    s = _MD_MARK_RE.sub(r"<mark>\1</mark>", s)
     s = _MD_BOLD_RE.sub(r"<b>\1</b>", s)
     s = _MD_ITALIC_RE.sub(r"<i>\1</i>", s)
     return _apply_premium_emojis(s)
@@ -162,6 +193,23 @@ def md_to_safe_html(text: str) -> str:
         ln = lines[i].strip()
         if not ln:
             i += 1
+            continue
+        dm = _DETAILS_OPEN_RE.match(ln)
+        if dm:
+            summary_html = _render_inline(dm.group(1).strip()[:80], _stash)
+            inner_lines: List[str] = []
+            i += 1
+            while i < len(lines) and not _DETAILS_CLOSE_RE.match(lines[i].strip()):
+                inner_lines.append(lines[i])
+                i += 1
+            if i < len(lines):
+                i += 1
+            inner_md = "\n".join(inner_lines).strip()
+            inner_html = md_to_safe_html(inner_md) if inner_md else ""
+            if inner_html:
+                for token, frag in reversed(placeholders):
+                    inner_html = inner_html.replace(token, frag)
+                blocks.append(_stash(f"<details><summary>{summary_html}</summary>{inner_html}</details>"))
             continue
         if re.fullmatch(rf"__PH_{nonce}_\d+__", ln):
             blocks.append(ln)
@@ -349,6 +397,36 @@ def progress_card(query_preview: str, steps: List[Dict[str, Any]], elapsed_s: fl
     )
 
 
+def _auto_collapse_long_html(body_html: str, raw_len: int) -> str:
+    if raw_len < 650 or "<details>" in body_html:
+        return body_html
+    chunks = re.split(r"(<h4>.*?</h4>)", body_html, flags=re.S)
+    if len(chunks) < 5:
+        return body_html
+    out: List[str] = []
+    intro = chunks[0].strip()
+    if intro:
+        out.append(intro)
+    sec_count = 0
+    for idx in range(1, len(chunks), 2):
+        hdr = chunks[idx]
+        content = chunks[idx + 1].strip() if idx + 1 < len(chunks) else ""
+        title_inner = re.sub(r"^<h4>|</h4>$", "", hdr).strip()
+        plain_len = len(re.sub(r"<[^>]+>", "", content))
+        if sec_count == 0 and plain_len < 280 and not intro:
+            out.append(hdr)
+            if content:
+                out.append(content)
+        elif content and (plain_len >= 120 or sec_count >= 1):
+            out.append(f"<details><summary>{title_inner}</summary>{content}</details>")
+        else:
+            out.append(hdr)
+            if content:
+                out.append(content)
+        sec_count += 1
+    return "\n".join(out)
+
+
 def answer_card(
     answer_text: str,
     sources: List[Dict[str, str]],
@@ -356,13 +434,13 @@ def answer_card(
     tool_count: int,
     details_blocks: Optional[List[Tuple[str, str]]] = None,
 ) -> Tuple[str, Optional[dict]]:
-    raw_limit = 1800
+    raw_limit = 2200
     raw_ans = (answer_text or "").strip()
     if len(raw_ans) > raw_limit:
         raw_ans = raw_ans[: raw_limit - 3].rstrip() + "..."
         if raw_ans.count("```") % 2 == 1:
             raw_ans += "\n```"
-    body_html = md_to_safe_html(raw_ans)
+    body_html = _auto_collapse_long_html(md_to_safe_html(raw_ans), len(raw_ans))
     tool_lbl = f" · {tool_count} tool" + ("s" if tool_count != 1 else "") if tool_count else ""
     footer = f"<p>{pe('TIMER')} {elapsed_s:.1f}s{tool_lbl}</p>"
     if len(body_html) + len(footer) > 3950:

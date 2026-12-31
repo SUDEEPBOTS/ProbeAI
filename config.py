@@ -69,7 +69,7 @@ class Config:
         "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
         "@cf/qwen/qwen2.5-coder-32b-instruct",
     )
-    ai_provider_order: str = "cf_first"
+    ai_provider_order: str = "groq_first"
     github_token: str = ""
     searxng_url: str = ""
     resend_api_key: str = ""
@@ -124,8 +124,8 @@ class Config:
                 "@cf/openai/gpt-oss-120b,@cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/qwen/qwen2.5-coder-32b-instruct",
             )
         )
-        order_raw = os.getenv("AI_PROVIDER_ORDER", "cf_first").strip().lower()
-        provider_order = order_raw if order_raw in {"cf_first", "groq_first"} else "cf_first"
+        order_raw = os.getenv("AI_PROVIDER_ORDER", "groq_first").strip().lower()
+        provider_order = order_raw if order_raw in {"cf_first", "groq_first"} else "groq_first"
         return cls(
             bot_token=os.getenv("BOT_TOKEN", "").strip(),
             groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
