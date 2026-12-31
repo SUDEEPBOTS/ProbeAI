@@ -52,7 +52,7 @@ async def _run() -> None:
     await health.start()
 
     cfg.validate()
-    register_runtime_secrets((cfg.bot_token, cfg.groq_api_key, cfg.github_token))
+    register_runtime_secrets((cfg.bot_token, cfg.groq_api_key, cfg.github_token, cfg.resend_api_key))
     configure_emoji_mode(cfg.emoji_mode)
     configure_rich_mode(cfg.rich_mode)
 

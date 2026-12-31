@@ -63,6 +63,9 @@ class Config:
     groq_model: str = "openai/gpt-oss-120b"
     github_token: str = ""
     searxng_url: str = ""
+    resend_api_key: str = ""
+    email_from: str = "ProbeAI <probe@apiwirefetch.com>"
+    email_reply_to: str = ""
     owner_ids: FrozenSet[int] = field(default_factory=frozenset)
     staff_ids: FrozenSet[int] = field(default_factory=frozenset)
     allow_public_writes: bool = False
@@ -104,6 +107,9 @@ class Config:
             groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b",
             github_token=os.getenv("GITHUB_TOKEN", "").strip(),
             searxng_url=os.getenv("SEARXNG_URL", "").strip().rstrip("/"),
+            resend_api_key=os.getenv("RESEND_API_KEY", "").strip(),
+            email_from=os.getenv("EMAIL_FROM", "ProbeAI <probe@apiwirefetch.com>").strip() or "ProbeAI <probe@apiwirefetch.com>",
+            email_reply_to=os.getenv("EMAIL_REPLY_TO", "").strip(),
             owner_ids=_parse_id_set(os.getenv("OWNER_IDS", "")),
             staff_ids=_parse_id_set(os.getenv("STAFF_IDS", "")),
             allow_public_writes=os.getenv("ALLOW_PUBLIC_WRITES", "").strip().lower() in {"1", "true", "yes", "on"},

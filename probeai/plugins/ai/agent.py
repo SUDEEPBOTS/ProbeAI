@@ -12,8 +12,10 @@ import httpx
 from ...core.plugin_loader import CommandContext, MessageContext, PluginRegistry
 from ...core.safety import is_blocked_query
 from ...tools.api_tools import api_request, speed_test
+from ...tools.email_tools import list_received_emails, list_sent_emails, read_received_email
 from ...tools.github_tools import github_repo, github_search, github_trending
 from ...tools.search import fetch_page, news_check, web_search
+from ..tools.email_cmds import create_email_draft, draft_card
 from ...utils.emoji import pe, rich_to_plain_html
 from ...utils.ui import answer_card, progress_card
 
@@ -164,6 +166,56 @@ _TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "draft_email",
+            "description": "Owner-only: create an email draft preview with Confirm/Cancel buttons. Never sends without owner tapping Confirm.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string", "description": "Recipient email address."},
+                    "subject": {"type": "string"},
+                    "body": {"type": "string"},
+                },
+                "required": ["to", "subject", "body"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_sent_emails",
+            "description": "Owner-only: list recently sent emails and their delivery status (delivered, bounced, sent).",
+            "parameters": {
+                "type": "object",
+                "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 12}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_received_emails",
+            "description": "Owner-only: check incoming email replies in the inbox.",
+            "parameters": {
+                "type": "object",
+                "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 12}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_received_email",
+            "description": "Owner-only: read the full content of a received email reply by ID.",
+            "parameters": {
+                "type": "object",
+                "properties": {"email_id": {"type": "string"}},
+                "required": ["email_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "clear_memory",
             "description": "Clear the caller's conversation memory when explicitly requested.",
             "parameters": {"type": "object", "properties": {}},
@@ -196,6 +248,10 @@ _TOOL_LABELS: Dict[str, str] = {
     "github_trending": "Fetching trending",
     "api_request": "Testing API",
     "speed_test": "Running speed test",
+    "draft_email": "Drafting email",
+    "list_sent_emails": "Checking sent emails",
+    "list_received_emails": "Checking inbox",
+    "read_received_email": "Reading email",
     "clear_memory": "Clearing memory",
 }
 _TOOL_ICONS: Dict[str, str] = {
@@ -207,6 +263,10 @@ _TOOL_ICONS: Dict[str, str] = {
     "github_trending": "TRENDING_UP",
     "api_request": "BOLT",
     "speed_test": "BOLT",
+    "draft_email": "INFO",
+    "list_sent_emails": "CHECK",
+    "list_received_emails": "INFO",
+    "read_received_email": "LIST",
     "clear_memory": "REFRESH",
 }
 
@@ -352,6 +412,9 @@ async def _exec_tool(
     chat_id: int,
     user_id: int,
     can_write: bool,
+    is_owner: bool = False,
+    thread_id: Optional[int] = None,
+    reply_to_message_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     client: httpx.AsyncClient = router.http
     try:
@@ -400,6 +463,41 @@ async def _exec_tool(
                 str(args.get("url") or ""),
                 probes=_clamp_int(args.get("probes"), 3, 1, 5),
             )
+        if tool_name == "draft_email":
+            if not is_owner:
+                return {"ok": False, "error": "Only the bot owner can send emails."}
+            if not router.config.resend_api_key:
+                return {"ok": False, "error": "Email is not configured."}
+            did, err = create_email_draft(
+                user_id,
+                str(args.get("to") or ""),
+                str(args.get("subject") or ""),
+                str(args.get("body") or ""),
+            )
+            if not did:
+                return {"ok": False, "error": err}
+            d_rich, d_kb = draft_card(did, router.config.email_from)
+            await router._send_temp(
+                chat_id,
+                d_rich,
+                reply_markup=d_kb,
+                thread_id=thread_id,
+                rich=True,
+                reply_to_message_id=reply_to_message_id,
+            )
+            return {"ok": True, "draft_id": did, "status": "awaiting_owner_confirmation"}
+        if tool_name == "list_sent_emails":
+            if not is_owner:
+                return {"ok": False, "error": "Only the bot owner can view sent emails."}
+            return await list_sent_emails(client, router.config.resend_api_key, limit=_clamp_int(args.get("limit"), 8, 1, 12))
+        if tool_name == "list_received_emails":
+            if not is_owner:
+                return {"ok": False, "error": "Only the bot owner can view the inbox."}
+            return await list_received_emails(client, router.config.resend_api_key, limit=_clamp_int(args.get("limit"), 8, 1, 12))
+        if tool_name == "read_received_email":
+            if not is_owner:
+                return {"ok": False, "error": "Only the bot owner can read emails."}
+            return await read_received_email(client, router.config.resend_api_key, str(args.get("email_id") or ""))
         if tool_name == "clear_memory":
             _MEM.pop((chat_id, user_id), None)
             return {"ok": True, "cleared": True}
@@ -470,6 +568,7 @@ async def _run_agent(
     reply_to_message_id: Optional[int] = None,
 ) -> None:
     cfg = router.config
+    is_owner = bool(user_id and user_id in cfg.owner_ids)
     if not cfg.groq_api_key:
         await router._send_temp(
             chat_id,
@@ -597,6 +696,9 @@ async def _run_agent(
                         chat_id=chat_id,
                         user_id=user_id,
                         can_write=can_write,
+                        is_owner=is_owner,
+                        thread_id=thread_id,
+                        reply_to_message_id=reply_to_message_id,
                     )
                 step_entry["ms"] = int((time.monotonic() - t0) * 1000)
                 step_entry["state"] = "done" if res.get("ok") else "error"
