@@ -238,7 +238,7 @@ def rich_to_plain_html(rich_html: str) -> str:
     out = re.sub(r"<hr\s*/?>", "\n", out, flags=re.IGNORECASE)
     out = re.sub(r"<p[^>]*>\s*</p>", "", out, flags=re.IGNORECASE)
     out = re.sub(r"</p>\s*", "\n", out, flags=re.IGNORECASE)
-    out = re.sub(r"<p[^>]*>", "", out, flags=re.IGNORECASE)
+    out = re.sub(r"<p\b[^>]*>", "", out, flags=re.IGNORECASE)
     out = re.sub(r"<li>\s*", "▸ ", out, flags=re.IGNORECASE)
     out = re.sub(r"</li>", "\n", out, flags=re.IGNORECASE)
     out = re.sub(r"</?(?:ul|ol|aside|table|thead|tbody|tr|th|td|summary|details|cite|mark|tg-time|tg-button|tg-button-row)[^>]*>", "", out, flags=re.IGNORECASE)
