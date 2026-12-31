@@ -778,7 +778,7 @@ def _auto_collapse_long_html(body_html: str, raw_len: int) -> str:
             if content:
                 out.append(content)
         elif content and summary_inner and (plain_len >= 100 or sec_count >= 1):
-            out.append(f"<details><summary>{summary_inner}</summary>{content}</details>")
+            out.append(f"<details><summary>{_decorate_heading(summary_inner)}</summary>{content}</details>")
         else:
             out.append(hdr)
             if content:
@@ -804,6 +804,25 @@ def _fit_body_html(raw_ans: str, footer_len: int, max_total: int = 3950) -> str:
     return f"<p>{clipped}</p>"
 
 
+def _ensure_answer_emoji(body_html: str, budget: int) -> str:
+    if not body_html or not custom_emojis_active() or "<tg-emoji" in body_html:
+        return body_html
+    plain = re.sub(r"<[^>]+>", " ", body_html)
+    icon_key = "SPARKLES"
+    for pat, key in _HEADING_ICON_RULES:
+        if pat.search(plain):
+            icon_key = key
+            break
+    badge = pe(icon_key)
+    if len(body_html) + len(badge) + 1 > budget:
+        return body_html
+    if body_html.endswith("</p>"):
+        return body_html[:-4] + f" {badge}</p>"
+    if body_html.startswith("<h4>"):
+        return body_html[:4] + f"{badge} " + body_html[4:]
+    return f"{badge} {body_html}"
+
+
 def answer_card(
     answer_text: str,
     sources: List[Dict[str, str]],
@@ -823,6 +842,7 @@ def answer_card(
         body_html = f"<p>{pe('INFO')} No response generated.</p>"
     else:
         body_html = _fit_body_html(raw_ans, len(footer), max_total=max_total)
+        body_html = _ensure_answer_emoji(body_html, max_total - len(footer))
 
     src_items: List[str] = []
     seen: set[str] = set()
