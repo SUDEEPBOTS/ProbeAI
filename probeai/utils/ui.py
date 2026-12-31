@@ -412,7 +412,8 @@ def progress_card(query_preview: str, steps: List[Dict[str, Any]], elapsed_s: fl
 def _auto_collapse_long_html(body_html: str, raw_len: int) -> str:
     if raw_len < 650 or "<details>" in body_html:
         return body_html
-    chunks = re.split(r"(<h4>.*?</h4>)", body_html, flags=re.S)
+    sec_re = re.compile(r"(<h4>.*?</h4>|<p>(?:<b>)?\d+\.\s+[^<\n]{3,64}(?:</b>)?</p>)", re.S)
+    chunks = sec_re.split(body_html)
     if len(chunks) < 5:
         return body_html
     out: List[str] = []
@@ -423,9 +424,9 @@ def _auto_collapse_long_html(body_html: str, raw_len: int) -> str:
     for idx in range(1, len(chunks), 2):
         hdr = chunks[idx]
         content = chunks[idx + 1].strip() if idx + 1 < len(chunks) else ""
-        title_inner = re.sub(r"^<h4>|</h4>$", "", hdr).strip()
+        title_inner = re.sub(r"^<h4>|</h4>$|^<p>|</p>$", "", hdr).strip()
         plain_len = len(re.sub(r"<[^>]+>", "", content))
-        if sec_count == 0 and plain_len < 280 and not intro:
+        if sec_count == 0 and plain_len < 220 and not intro:
             out.append(hdr)
             if content:
                 out.append(content)
