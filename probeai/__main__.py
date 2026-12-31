@@ -12,6 +12,7 @@ from .core.db import Database
 from .core.net_guard import register_runtime_secrets
 from .core.plugin_loader import PluginRegistry
 from .core.router import Router
+from .core.scheduler import Scheduler
 from .core.state_sync import StateSync
 from .utils.emoji import configure_emoji_mode, configure_rich_mode, custom_emojis_active, rich_messages_active, sync_sticker_packs
 from .web.health import HealthServer
@@ -52,77 +53,90 @@ async def _run() -> None:
     health = HealthServer(cfg.host, cfg.port, status_payload)
     await health.start()
 
-    cfg.validate()
-    register_runtime_secrets((
-        cfg.bot_token,
-        cfg.groq_api_key,
-        cfg.github_token,
-        cfg.resend_api_key,
-        os.getenv("TAVILY_API_KEY", ""),
-        os.getenv("BRAVE_SEARCH_API_KEY", ""),
-        os.getenv("SERPER_API_KEY", ""),
-        os.getenv("STATE_SYNC_TOKEN", ""),
-    ))
-    configure_emoji_mode(cfg.emoji_mode)
-    configure_rich_mode(cfg.rich_mode)
+    stop_event = None
+    scheduler = None
+    router = None
+    state_sync = None
+    api = None
+    db = None
 
-    state_sync = StateSync(cfg.db_path, "probeai", interval_sec=20.0)
-    sync_ref.append(state_sync)
-    await state_sync.pull()
+    try:
+        cfg.validate()
+        register_runtime_secrets((
+            cfg.bot_token,
+            cfg.groq_api_key,
+            cfg.github_token,
+            cfg.resend_api_key,
+            os.getenv("TAVILY_API_KEY", ""),
+            os.getenv("BRAVE_SEARCH_API_KEY", ""),
+            os.getenv("SERPER_API_KEY", ""),
+            os.getenv("STATE_SYNC_TOKEN", ""),
+        ))
+        configure_emoji_mode(cfg.emoji_mode)
+        configure_rich_mode(cfg.rich_mode)
 
-    db = Database(cfg.db_path)
-    api = TelegramAPI(cfg.bot_token, base_url=cfg.bot_api_base)
-    api_ref.append(api)
-    registry = PluginRegistry()
-    registry.load_package_plugins("probeai.plugins")
-    router = Router(cfg, api, db, registry)
+        state_sync = StateSync(cfg.db_path, "probeai", interval_sec=20.0)
+        sync_ref.append(state_sync)
+        await state_sync.pull()
 
-    stop_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
+        db = Database(cfg.db_path)
+        api = TelegramAPI(cfg.bot_token, base_url=cfg.bot_api_base)
+        api_ref.append(api)
+        registry = PluginRegistry()
+        registry.load_package_plugins("probeai.plugins")
+        router = Router(cfg, api, db, registry)
+
+        stop_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, stop_event.set)
+            except NotImplementedError:
+                pass
+
+        me = await api.get_me()
+        router.bot_id = int(me.get("id") or 0)
+        router.bot_username = str(me.get("username") or "")
+        router.bot_name = str(me.get("first_name") or "ProbeAI")
+        logger.info("ProbeAI ready as @%s (id=%s)", router.bot_username, router.bot_id)
+
         try:
-            loop.add_signal_handler(sig, stop_event.set)
-        except NotImplementedError:
+            cmds = [
+                {"command": "start", "description": "Open ProbeAI overview"},
+                {"command": "ask", "description": "Ask with live web, GitHub & API tools"},
+                {"command": "repo", "description": "Inspect a GitHub repository"},
+                {"command": "trending", "description": "Trending GitHub repositories"},
+                {"command": "api", "description": "Test an HTTP API endpoint"},
+                {"command": "speed", "description": "Measure DNS, RTT & throughput"},
+                {"command": "aimem", "description": "Show conversation memory stats"},
+                {"command": "aiclear", "description": "Clear conversation memory"},
+                {"command": "mem", "description": "Persistent memory (DM)"},
+                {"command": "skills", "description": "Saved reusable skills (DM)"},
+                {"command": "run", "description": "Run a saved skill"},
+                {"command": "watch", "description": "Uptime, trending & inbox alerts (DM)"},
+                {"command": "id", "description": "Show user and chat IDs"},
+                {"command": "help", "description": "Command reference"},
+            ]
+            await api.set_my_commands(cmds)
+        except Exception:
             pass
 
-    me = await api.get_me()
-    router.bot_id = int(me.get("id") or 0)
-    router.bot_username = str(me.get("username") or "")
-    router.bot_name = str(me.get("first_name") or "ProbeAI")
-    logger.info("ProbeAI ready as @%s (id=%s)", router.bot_username, router.bot_id)
+        if cfg.sync_emoji_packs:
+            router.spawn(sync_sticker_packs(api, cfg.sync_emoji_packs))
 
-    try:
-        cmds = [
-            {"command": "start", "description": "Open ProbeAI overview"},
-            {"command": "ask", "description": "Ask with live web, GitHub & API tools"},
-            {"command": "repo", "description": "Inspect a GitHub repository"},
-            {"command": "trending", "description": "Trending GitHub repositories"},
-            {"command": "api", "description": "Test an HTTP API endpoint"},
-            {"command": "speed", "description": "Measure DNS, RTT & throughput"},
-            {"command": "aimem", "description": "Show conversation memory stats"},
-            {"command": "aiclear", "description": "Clear conversation memory"},
-            {"command": "id", "description": "Show user and chat IDs"},
-            {"command": "help", "description": "Command reference"},
-        ]
-        await api.set_my_commands(cmds)
-    except Exception:
-        pass
+        scheduler = Scheduler(router, tick_sec=30.0)
+        scheduler.start(stop_event)
+        state_sync.start(stop_event)
+        ready = True
 
-    if cfg.sync_emoji_packs:
-        router.spawn(sync_sticker_packs(api, cfg.sync_emoji_packs))
-
-    state_sync.start(stop_event)
-    ready = True
-
-    offset = 0
-    try:
-        saved = await db.get_state("update_offset", "0")
-        parsed_off = parse_ascii_int(saved)
-        offset = parsed_off if (parsed_off is not None and parsed_off >= 0) else 0
-    except Exception:
         offset = 0
+        try:
+            saved = await db.get_state("update_offset", "0")
+            parsed_off = parse_ascii_int(saved)
+            offset = parsed_off if (parsed_off is not None and parsed_off >= 0) else 0
+        except Exception:
+            offset = 0
 
-    try:
         while not stop_event.is_set():
             try:
                 updates = await api.get_updates(
@@ -161,11 +175,18 @@ async def _run() -> None:
                     pass
     finally:
         ready = False
-        stop_event.set()
-        await router.close()
-        await state_sync.stop_and_flush()
-        await api.close()
-        db.close()
+        if stop_event is not None:
+            stop_event.set()
+        if scheduler is not None:
+            await scheduler.stop()
+        if router is not None:
+            await router.close()
+        if state_sync is not None:
+            await state_sync.stop_and_flush()
+        if api is not None:
+            await api.close()
+        if db is not None:
+            db.close()
         await health.stop()
 
 
