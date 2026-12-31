@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: probeai
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: SEARXNG_URL
+        sync: false
+      - key: OWNER_IDS
+        sync: false
+      - key: STAFF_IDS
+        sync: false
+      - key: ALLOW_PUBLIC_WRITES
+        value: "0"
+      - key: ENABLE_PREMIUM_EMOJI
+        value: auto
+      - key: ENABLE_RICH_MESSAGES
+        value: auto
+      - key: STATE_SYNC_URL
+        sync: false
+      - key: STATE_SYNC_TOKEN
+        sync: false
