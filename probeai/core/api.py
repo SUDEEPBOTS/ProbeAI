@@ -324,6 +324,7 @@ class TelegramAPI:
         *,
         fallback_reply_markup: Optional[dict] = None,
         fallback_text: Optional[str] = None,
+        reply_parameters: Optional[dict] = None,
         disable_notification: bool = False,
         message_thread_id: Optional[int] = None,
         skip_entity_detection: bool = True,
@@ -337,6 +338,7 @@ class TelegramAPI:
                     "skip_entity_detection": skip_entity_detection,
                 },
                 "reply_markup": fallback_reply_markup,
+                "reply_parameters": reply_parameters,
                 "disable_notification": disable_notification,
                 "message_thread_id": message_thread_id,
             }
@@ -352,6 +354,7 @@ class TelegramAPI:
             chat_id,
             plain,
             reply_markup=fallback_reply_markup,
+            reply_parameters=reply_parameters,
             disable_notification=disable_notification,
             message_thread_id=message_thread_id,
         )

@@ -32,6 +32,7 @@ class CommandContext:
     is_admin: bool = False
 
     async def reply(self, text: str, *, reply_markup: Optional[dict] = None, ttl: int = 0, rich: bool = False) -> Optional[dict]:
+        reply_to = int(self.message.get("message_id") or 0) if self.is_group else None
         return await self.router._send_temp(
             self.chat_id,
             text,
@@ -39,6 +40,7 @@ class CommandContext:
             ttl=ttl,
             thread_id=self.thread_id,
             rich=rich,
+            reply_to_message_id=reply_to,
         )
 
     @property

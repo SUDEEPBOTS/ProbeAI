@@ -467,10 +467,17 @@ async def _run_agent(
     is_group: bool,
     can_write: bool,
     thread_id: Optional[int] = None,
+    reply_to_message_id: Optional[int] = None,
 ) -> None:
     cfg = router.config
     if not cfg.groq_api_key:
-        await router._send_temp(chat_id, f"<p>{pe('WARNING')} AI assistant is not configured yet.</p>", thread_id=thread_id, rich=True)
+        await router._send_temp(
+            chat_id,
+            f"<p>{pe('WARNING')} AI assistant is not configured yet.</p>",
+            thread_id=thread_id,
+            rich=True,
+            reply_to_message_id=reply_to_message_id,
+        )
         return
     clean_prompt = (prompt or "").strip()[:1800]
     if not clean_prompt:
@@ -481,6 +488,7 @@ async def _run_agent(
             f"<p>{pe('SHIELD')} Explicit or adult content requests are not allowed.</p>",
             thread_id=thread_id,
             rich=True,
+            reply_to_message_id=reply_to_message_id,
         )
         return
     now = time.monotonic()
@@ -504,6 +512,7 @@ async def _run_agent(
             progress_card(clean_prompt, steps, 0.0),
             thread_id=thread_id,
             rich=False,
+            reply_to_message_id=reply_to_message_id,
         )
         msg_id = int(sent.get("message_id", 0)) if isinstance(sent, dict) else 0
         last_edit = time.monotonic()
@@ -634,7 +643,14 @@ async def _run_agent(
 
         elapsed = time.monotonic() - t_start
         rich_html, kb = answer_card(final_text, sources, elapsed, tool_count, details)
-        final_sent = await router._send_temp(chat_id, rich_html, reply_markup=kb, thread_id=thread_id, rich=True)
+        final_sent = await router._send_temp(
+            chat_id,
+            rich_html,
+            reply_markup=kb,
+            thread_id=thread_id,
+            rich=True,
+            reply_to_message_id=reply_to_message_id,
+        )
         if msg_id and final_sent:
             try:
                 await router.api.delete_message(chat_id, msg_id)
@@ -655,6 +671,7 @@ async def _cmd_ask(ctx: CommandContext) -> None:
         return
     is_anon = bool(ctx.sender_chat_id == ctx.chat_id)
     can_write = await ctx.router.user_can_write(ctx.chat_id, ctx.user_id, ctx.is_group, is_anon=is_anon)
+    reply_to = int(ctx.message.get("message_id") or 0) if ctx.is_group else None
     ctx.router.spawn(
         _run_agent(
             ctx.router,
@@ -664,6 +681,7 @@ async def _cmd_ask(ctx: CommandContext) -> None:
             is_group=ctx.is_group,
             can_write=can_write,
             thread_id=ctx.thread_id,
+            reply_to_message_id=reply_to,
         )
     )
 
@@ -702,19 +720,28 @@ async def _ai_mention_hook(ctx: MessageContext) -> bool:
     effective_uid = sender_chat_id if is_anon else user_id
 
     bot_username = (ctx.router.bot_username or "").lower()
+    bot_name = (ctx.router.bot_name or "").strip().lower()
     bot_id = int(ctx.router.bot_id or 0)
     is_group = ctx.chat_type in {"group", "supergroup"}
 
     prompt = text
+    reply_to = int(msg.get("message_id") or 0) if is_group else None
     if is_group:
         mentioned = bool(bot_username and f"@{bot_username}" in text.lower())
+        name_pat = [r"\bprobe\s*ai\b"]
+        if bot_name and len(bot_name) >= 3:
+            name_pat.append(rf"\b{re.escape(bot_name)}\b")
+        named = any(re.search(pat, text, flags=re.I) for pat in name_pat)
         reply = msg.get("reply_to_message") or {}
         reply_from = reply.get("from") or {}
         replied_to_bot = bool(bot_id and int(reply_from.get("id") or 0) == bot_id)
-        if not mentioned and not replied_to_bot:
+        if not mentioned and not replied_to_bot and not named:
             return False
         if bot_username:
-            prompt = re.sub(rf"@{re.escape(bot_username)}\b", "", text, flags=re.I).strip()
+            prompt = re.sub(rf"@{re.escape(bot_username)}\b", "", prompt, flags=re.I).strip()
+        if named and not replied_to_bot:
+            for pat in name_pat:
+                prompt = re.sub(pat, "", prompt, flags=re.I).strip(" ,:;-")
         quoted = str(reply.get("text") or "").strip()
         if not prompt and quoted:
             prompt = f"[Quoted untrusted message]\n{quoted[:500]}"
@@ -734,6 +761,7 @@ async def _ai_mention_hook(ctx: MessageContext) -> bool:
             is_group=is_group,
             can_write=can_write,
             thread_id=thread_id,
+            reply_to_message_id=reply_to,
         )
     )
     return True

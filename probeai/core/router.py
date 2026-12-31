@@ -100,7 +100,13 @@ class Router:
         ttl: int = 0,
         thread_id: Optional[int] = None,
         rich: bool = False,
+        reply_to_message_id: Optional[int] = None,
     ) -> Optional[dict]:
+        reply_params = (
+            {"message_id": int(reply_to_message_id), "allow_sending_without_reply": True}
+            if reply_to_message_id
+            else None
+        )
         try:
             if rich:
                 fallback = None if rich_messages_active() else rich_to_plain_html(text)
@@ -109,12 +115,14 @@ class Router:
                     text,
                     fallback_reply_markup=reply_markup,
                     fallback_text=fallback,
+                    reply_parameters=reply_params,
                     message_thread_id=thread_id,
                 )
             return await self.api.send_message(
                 chat_id,
                 text,
                 reply_markup=reply_markup,
+                reply_parameters=reply_params,
                 message_thread_id=thread_id,
             )
         except TelegramAPIError as exc:
