@@ -14,7 +14,7 @@ from ...core.safety import is_blocked_query
 from ...tools.api_tools import api_request, speed_test
 from ...tools.github_tools import github_repo, github_search, github_trending
 from ...tools.search import fetch_page, news_check, web_search
-from ...utils.emoji import pe
+from ...utils.emoji import pe, rich_to_plain_html
 from ...utils.ui import answer_card, progress_card
 
 logger = logging.getLogger(__name__)
@@ -497,7 +497,7 @@ async def _run_agent(
             chat_id,
             progress_card(clean_prompt, steps, 0.0),
             thread_id=thread_id,
-            rich=True,
+            rich=False,
         )
         msg_id = int(sent.get("message_id", 0)) if isinstance(sent, dict) else 0
         last_edit = time.monotonic()
@@ -511,7 +511,10 @@ async def _run_agent(
                 return
             last_edit = now_t
             html_card = progress_card(clean_prompt, steps, now_t - t_start)
-            await router._edit_card(chat_id, msg_id, html_card, None)
+            try:
+                await router.api.edit_message_text(chat_id, msg_id, html_card)
+            except Exception:
+                pass
 
         mem = _get_memory(chat_id, user_id)
         messages: List[Dict[str, Any]] = [{"role": "system", "content": _SYSTEM_PROMPT}]
@@ -612,11 +615,18 @@ async def _run_agent(
 
         elapsed = time.monotonic() - t_start
         rich_html, kb = answer_card(final_text, sources, elapsed, tool_count, details)
-        if msg_id:
-            ok = await router._edit_card(chat_id, msg_id, rich_html, kb)
-            if ok:
-                return
-        await router._send_temp(chat_id, rich_html, reply_markup=kb, thread_id=thread_id, rich=True)
+        final_sent = await router._send_temp(chat_id, rich_html, reply_markup=kb, thread_id=thread_id, rich=True)
+        if msg_id and final_sent:
+            try:
+                await router.api.delete_message(chat_id, msg_id)
+            except Exception:
+                pass
+            return
+        if msg_id and not final_sent:
+            try:
+                await router.api.edit_message_text(chat_id, msg_id, rich_to_plain_html(rich_html), reply_markup=kb)
+            except Exception:
+                pass
 
 
 async def _cmd_ask(ctx: CommandContext) -> None:

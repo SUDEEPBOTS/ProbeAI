@@ -337,14 +337,14 @@ def progress_card(query_preview: str, steps: List[Dict[str, Any]], elapsed_s: fl
             icon = pe("REFRESH")
             suffix = ""
         det = f" · <code>{detail}</code>" if detail else ""
-        lines.append(f"<li>{icon} {tool_icon}{label}{det}{suffix}</li>")
-    body = "<ul>" + "".join(lines) + "</ul>" if lines else f"<p>{pe('REFRESH')} Analyzing request...</p>"
+        lines.append(f"{icon} {tool_icon}{label}{det}{suffix}")
+    body = "\n".join(lines) if lines else f"{pe('REFRESH')} Analyzing request..."
     q = esc(query_preview[:90])
     return (
-        f"<h3>{pe('SPARKLES')} Thinking...</h3>"
-        f"<p><i>{q}</i></p>"
-        f"{body}"
-        f"<p>{pe('TIMER')} {elapsed_s:.1f}s</p>"
+        f"{pe('SPARKLES')} <b>Thinking...</b>\n"
+        f"<i>{q}</i>\n\n"
+        f"{body}\n\n"
+        f"{pe('TIMER')} {elapsed_s:.1f}s"
     )
 
 

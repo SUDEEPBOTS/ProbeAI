@@ -113,7 +113,7 @@ async def _cmd_trending(ctx: CommandContext) -> None:
 
 async def _run_speed(ctx: CommandContext, url: str) -> None:
     async with _TOOL_SEM:
-        sent = await ctx.reply(f"<p>{pe('REFRESH')} Running 3-probe latency check on <code>{esc(url[:80])}</code>...</p>", rich=True)
+        sent = await ctx.reply(f"{pe('REFRESH')} Running 3-probe latency check on <code>{esc(url[:80])}</code>...", rich=False)
         data = await speed_test(ctx.router.http, url, probes=3)
         try:
             await ctx.db.log_tool(ctx.chat_id, ctx.user_id, "speed_test")
@@ -121,9 +121,15 @@ async def _run_speed(ctx: CommandContext, url: str) -> None:
             pass
         rich, kb = speed_card(data)
         msg_id = int(sent.get("message_id", 0)) if isinstance(sent, dict) else 0
-        if msg_id and await ctx.router._edit_card(ctx.chat_id, msg_id, rich, kb):
+        final_sent = await ctx.reply(rich, reply_markup=kb, rich=True)
+        if msg_id and final_sent:
+            try:
+                await ctx.api.delete_message(ctx.chat_id, msg_id)
+            except Exception:
+                pass
             return
-        await ctx.reply(rich, reply_markup=kb, rich=True)
+        if msg_id and not final_sent:
+            await ctx.router._edit_card(ctx.chat_id, msg_id, rich, kb)
 
 
 async def _cmd_speed(ctx: CommandContext) -> None:
@@ -137,7 +143,7 @@ async def _cmd_speed(ctx: CommandContext) -> None:
 
 async def _run_api(ctx: CommandContext, method: str, url: str, body_json: Optional[object], allow_writes: bool) -> None:
     async with _TOOL_SEM:
-        sent = await ctx.reply(f"<p>{pe('REFRESH')} Sending <code>{esc(method)}</code> request...</p>", rich=True)
+        sent = await ctx.reply(f"{pe('REFRESH')} Sending <code>{esc(method)}</code> request...", rich=False)
         data = await api_request(
             ctx.router.http,
             method,
@@ -151,9 +157,15 @@ async def _run_api(ctx: CommandContext, method: str, url: str, body_json: Option
             pass
         rich, kb = api_result_card(data, owner_uid=ctx.user_id)
         msg_id = int(sent.get("message_id", 0)) if isinstance(sent, dict) else 0
-        if msg_id and await ctx.router._edit_card(ctx.chat_id, msg_id, rich, kb):
+        final_sent = await ctx.reply(rich, reply_markup=kb, rich=True)
+        if msg_id and final_sent:
+            try:
+                await ctx.api.delete_message(ctx.chat_id, msg_id)
+            except Exception:
+                pass
             return
-        await ctx.reply(rich, reply_markup=kb, rich=True)
+        if msg_id and not final_sent:
+            await ctx.router._edit_card(ctx.chat_id, msg_id, rich, kb)
 
 
 async def _cmd_api(ctx: CommandContext) -> None:
