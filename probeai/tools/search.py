@@ -10,33 +10,17 @@ from typing import Any, Dict, List
 import httpx
 
 from ..core.net_guard import redact_secrets, redact_url, safe_stream_request
+from ..core.safety import is_blocked_query, is_blocked_url, is_clean_search_result
 
 _DDG_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="probeai-ddg")
 _TAG_SCRIPT_RE = re.compile(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", re.I | re.S)
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
-_NSFW_DOMAIN_RE = re.compile(
-    r"(?:pornhub|xvideos|xnxx|xhamster|redtube|youporn|eporner|spankbang|chaturbate|"
-    r"onlyfans|stripchat|brazzers|bokep|beeg|tnaflix|hentai|rule34|nhentai|xvids|"
-    r"sexvid|porn|xxx|adultfriendfinder|cam4|bongacams|livejasmin|fap|nsfw)",
-    re.I,
-)
-_NSFW_TEXT_RE = re.compile(
-    r"\b(?:porn|porno|bokep|xxx|hentai|xnxx|xvideos|pornhub|eporner|xhamster|"
-    r"spankbang|redtube|youporn|chaturbate|sebokep|kongbokep|bokepov|nsfw|"
-    r"nudes?|erotic|jav|milf|camgirl|stripchat|brazzers|sex\s+videos?|adult\s+videos?)\b",
-    re.I,
-)
 
 
 def _is_clean_result(title: str, url: str, snippet: str) -> bool:
-    if _NSFW_DOMAIN_RE.search(url or ""):
-        return False
-    blob = f"{title or ''} {snippet or ''}"
-    if _NSFW_TEXT_RE.search(blob):
-        return False
-    return True
+    return is_clean_search_result(title, url, snippet)
 
 
 def _filter_and_dedupe(items: List[Dict[str, str]], limit: int) -> List[Dict[str, str]]:
@@ -217,6 +201,8 @@ async def web_search(query: str, *, max_results: int = 5, client: httpx.AsyncCli
     q = (query or "").strip()[:240]
     if not q:
         return {"ok": False, "error": "Empty search query."}
+    if is_blocked_query(q):
+        return {"ok": False, "error": "Blocked: explicit or adult content queries are not allowed."}
     lim = max(1, min(8, int(max_results)))
 
     tavily_key = os.getenv("TAVILY_API_KEY", "").strip()
@@ -273,6 +259,8 @@ async def news_check(query: str, *, max_results: int = 6) -> Dict[str, Any]:
     q = (query or "").strip()[:240]
     if not q:
         return {"ok": False, "error": "Empty news query."}
+    if is_blocked_query(q):
+        return {"ok": False, "error": "Blocked: explicit or adult content queries are not allowed."}
     lim = max(2, min(8, int(max_results)))
     try:
         loop = asyncio.get_running_loop()
@@ -284,6 +272,8 @@ async def news_check(query: str, *, max_results: int = 6) -> Dict[str, Any]:
 
 
 async def fetch_page(client: httpx.AsyncClient, url: str, *, max_chars: int = 3000) -> Dict[str, Any]:
+    if is_blocked_url(url):
+        return {"ok": False, "error": "Blocked: explicit or adult domains are not allowed."}
     resp, body, final_url, err = await safe_stream_request(
         client,
         "GET",
