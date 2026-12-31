@@ -214,10 +214,6 @@ async def _cb_mail(ctx: CallbackContext) -> None:
     action = parts[1] if len(parts) > 1 else ""
     arg = parts[2] if len(parts) > 2 else ""
 
-    if action in {"inbox", "sent"} and ctx.is_group:
-        await ctx.answer("Use private chat to view emails.", show_alert=True)
-        return
-
     if action == "inbox":
         await ctx.answer("Refreshing inbox...")
         data = await list_received_emails(ctx.router.http, cfg.resend_api_key, limit=8)
@@ -284,7 +280,7 @@ async def _cb_mail(ctx: CallbackContext) -> None:
 
 def setup(registry: PluginRegistry) -> None:
     registry.command("mail", description="Draft and send an email (owner only)", owner_only=True)(_cmd_mail)
-    registry.command("sent", description="View sent emails & delivery status (owner DM only)", owner_only=True, dm_only=True)(_cmd_sent)
-    registry.command("inbox", description="Check received email replies (owner DM only)", owner_only=True, dm_only=True)(_cmd_inbox)
-    registry.command("readmail", description="Read a received email by ID (owner DM only)", owner_only=True, dm_only=True)(_cmd_readmail)
+    registry.command("sent", description="View sent emails & delivery status (owner only)", owner_only=True)(_cmd_sent)
+    registry.command("inbox", description="Check received email replies (owner only)", owner_only=True)(_cmd_inbox)
+    registry.command("readmail", description="Read a received email by ID (owner only)", owner_only=True)(_cmd_readmail)
     registry.callback("mail:")(_cb_mail)
