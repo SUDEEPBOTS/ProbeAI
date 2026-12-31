@@ -6,7 +6,7 @@ import secrets
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from .emoji import VERIFIED_EMOJIS, button, custom_emojis_active, esc, pe, small_caps
+from .emoji import VERIFIED_EMOJIS, button, custom_emojis_active, esc, pe, replace_pack_emojis, small_caps
 
 _MD_LINK_RE = re.compile(r"\[([^\]\n]{1,120})\]\((https?://[^\s\)\"<>]{1,400})\)")
 _MD_BARE_URL_RE = re.compile(r"https?://[^\s<>\"'`]+")
@@ -296,6 +296,7 @@ def _apply_premium_emojis(escaped_html: str) -> str:
     out = _KEYCAP_RE.sub(lambda m: (f"{m.group(1)}." if m.group(1) in "0123456789" else m.group(1)) if m.group(1) else "10.", escaped_html)
     if custom_emojis_active():
         out = _UNICODE_PE_RE.sub(lambda m: pe(_UNICODE_TO_PE[m.group(0)]), out)
+        out = replace_pack_emojis(out)
     dropped = False
 
     def _tag_sub(m: re.Match[str]) -> str:

@@ -92,6 +92,7 @@ _SMALL_CAPS_MAP = str.maketrans(
 
 PACK_BY_FALLBACK: Dict[str, str] = {}
 PACK_STATS: Dict[str, int] = {}
+_PACK_RE_CACHE: Tuple[int, Optional[object]] = (0, None)
 
 _MODE: str = "auto"
 _AUTO_DISABLED: bool = False
@@ -163,6 +164,40 @@ def pe(key: str, fallback_override: Optional[str] = None) -> str:
             return f'<tg-emoji emoji-id="{cid}">{html.escape(fb)}</tg-emoji>'
         return fb
     return fallback_override or "✨"
+
+
+def replace_pack_emojis(text: str) -> str:
+    if not text or not custom_emojis_active() or not PACK_BY_FALLBACK:
+        return text
+    global _PACK_RE_CACHE
+    count = len(PACK_BY_FALLBACK)
+    if _PACK_RE_CACHE[0] != count or _PACK_RE_CACHE[1] is None:
+        import re
+
+        keys = [k for k in PACK_BY_FALLBACK.keys() if k and not k.isascii()]
+        if not keys:
+            _PACK_RE_CACHE = (count, None)
+            return text
+        keys.sort(key=len, reverse=True)
+        pat = re.compile(
+            r"<tg-emoji\b[^>]*>.*?</tg-emoji>|(" + "|".join(re.escape(k) for k in keys) + r")",
+            flags=re.DOTALL,
+        )
+        _PACK_RE_CACHE = (count, pat)
+    pat = _PACK_RE_CACHE[1]
+    if pat is None:
+        return text
+
+    def _sub(m: object) -> str:
+        em = m.group(1)
+        if not em:
+            return m.group(0)
+        cid = PACK_BY_FALLBACK.get(em)
+        if not cid:
+            return em
+        return f'<tg-emoji emoji-id="{cid}">{html.escape(em)}</tg-emoji>'
+
+    return pat.sub(_sub, text)
 
 
 def emoji_id(key: str) -> Optional[str]:
@@ -274,7 +309,10 @@ def strip_premium_reply_markup(reply_markup: Optional[dict]) -> Optional[dict]:
 
 async def sync_sticker_packs(api: object, pack_names: Iterable[str]) -> Dict[str, int]:
 
+    global _PACK_RE_CACHE
     PACK_STATS.clear()
+    PACK_BY_FALLBACK.clear()
+    _PACK_RE_CACHE = (0, None)
     for name in pack_names:
         name = name.strip()
         if not name:
