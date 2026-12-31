@@ -61,6 +61,15 @@ class Config:
     bot_token: str
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-120b"
+    groq_models: Tuple[str, ...] = ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b")
+    cf_account_id: str = ""
+    cf_ai_token: str = ""
+    cf_ai_models: Tuple[str, ...] = (
+        "@cf/openai/gpt-oss-120b",
+        "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "@cf/qwen/qwen2.5-coder-32b-instruct",
+    )
+    ai_provider_order: str = "cf_first"
     github_token: str = ""
     searxng_url: str = ""
     resend_api_key: str = ""
@@ -104,10 +113,28 @@ class Config:
         if port_val is None or not (1 <= port_val <= 65535):
             port_val = parse_ascii_int(os.getenv("HEALTH_PORT", ""))
         port = port_val if (port_val is not None and 1 <= port_val <= 65535) else 8080
+        groq_primary = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
+        raw_groq_models = _parse_str_tuple(
+            os.getenv("GROQ_MODELS", "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b")
+        )
+        groq_chain = tuple(dict.fromkeys((groq_primary,) + raw_groq_models))
+        cf_chain = _parse_str_tuple(
+            os.getenv(
+                "CF_AI_MODELS",
+                "@cf/openai/gpt-oss-120b,@cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/qwen/qwen2.5-coder-32b-instruct",
+            )
+        )
+        order_raw = os.getenv("AI_PROVIDER_ORDER", "cf_first").strip().lower()
+        provider_order = order_raw if order_raw in {"cf_first", "groq_first"} else "cf_first"
         return cls(
             bot_token=os.getenv("BOT_TOKEN", "").strip(),
             groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
-            groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b",
+            groq_model=groq_primary,
+            groq_models=groq_chain,
+            cf_account_id=os.getenv("CF_ACCOUNT_ID", "").strip(),
+            cf_ai_token=os.getenv("CF_AI_TOKEN", "").strip(),
+            cf_ai_models=cf_chain,
+            ai_provider_order=provider_order,
             github_token=os.getenv("GITHUB_TOKEN", "").strip(),
             searxng_url=os.getenv("SEARXNG_URL", "").strip().rstrip("/"),
             resend_api_key=os.getenv("RESEND_API_KEY", "").strip(),

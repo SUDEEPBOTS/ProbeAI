@@ -65,6 +65,7 @@ async def _run() -> None:
         register_runtime_secrets((
             cfg.bot_token,
             cfg.groq_api_key,
+            cfg.cf_ai_token,
             cfg.github_token,
             cfg.resend_api_key,
             os.getenv("TAVILY_API_KEY", ""),

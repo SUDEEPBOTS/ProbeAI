@@ -25,6 +25,7 @@ from ...utils.ui import answer_card, progress_card
 logger = logging.getLogger(__name__)
 
 _GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+_CF_AI_BASE = "https://api.cloudflare.com/client/v4/accounts"
 _MAX_TOOL_ROUNDS = 6
 _MEM_TTL_SEC = 1800.0
 _MAX_MEM_TURNS = 10
@@ -33,6 +34,8 @@ _MAX_COOLDOWN_USERS = 1000
 _COOLDOWN_SEC = 2.5
 _MAX_CONCURRENT = 4
 _EDIT_INTERVAL_SEC = 1.4
+_MODEL_COOLDOWN: Dict[Tuple[str, str], float] = {}
+_PROVIDER_COOLDOWN: Dict[str, float] = {}
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 _BLOCKED_TOOL_HEADERS = {
     "host",
@@ -498,6 +501,62 @@ def _model_candidates(primary: str) -> List[str]:
     return list(dict.fromkeys(m for m in base if m))
 
 
+def _provider_targets(cfg: Any) -> List[Tuple[str, str, str, str]]:
+    cf_targets: List[Tuple[str, str, str, str]] = []
+    if getattr(cfg, "cf_account_id", "") and getattr(cfg, "cf_ai_token", ""):
+        cf_url = f"{_CF_AI_BASE}/{cfg.cf_account_id}/ai/v1/chat/completions"
+        for m in getattr(cfg, "cf_ai_models", ()):
+            if m:
+                cf_targets.append(("cf", cf_url, cfg.cf_ai_token, m))
+    groq_targets: List[Tuple[str, str, str, str]] = []
+    if getattr(cfg, "groq_api_key", ""):
+        chain = getattr(cfg, "groq_models", ()) or _model_candidates(getattr(cfg, "groq_model", ""))
+        for m in chain:
+            if m:
+                groq_targets.append(("groq", _GROQ_URL, cfg.groq_api_key, m))
+    if getattr(cfg, "ai_provider_order", "cf_first") == "groq_first":
+        return groq_targets + cf_targets
+    return cf_targets + groq_targets
+
+
+def _parse_retry_after(headers: Any, body_text: str) -> Tuple[float, bool]:
+    low = (body_text or "").lower()
+    is_daily = any(tok in low for tok in ("per day", "rpd", "tpd", "daily", "neurons", "quota exceeded"))
+    ra_raw = ""
+    try:
+        ra_raw = str(headers.get("retry-after") or "").strip()
+    except Exception:
+        ra_raw = ""
+    if ra_raw:
+        try:
+            val = float(ra_raw)
+            return max(5.0, min(3600.0 if is_daily else 90.0, val)), is_daily
+        except ValueError:
+            pass
+    m = re.search(r"try again in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?", low)
+    if m and any(m.groups()):
+        secs = float(m.group(1) or 0) * 3600.0 + float(m.group(2) or 0) * 60.0 + float(m.group(3) or 0)
+        if secs > 0:
+            return max(5.0, min(3600.0, secs)), (is_daily or secs >= 180.0)
+    if is_daily:
+        return 1800.0, True
+    return 25.0, False
+
+
+def _is_cooled(provider: str, model: str, now: float) -> bool:
+    if _PROVIDER_COOLDOWN.get(provider, 0.0) > now:
+        return True
+    return _MODEL_COOLDOWN.get((provider, model), 0.0) > now
+
+
+def _cool_target(provider: str, model: str, seconds: float) -> None:
+    _MODEL_COOLDOWN[(provider, model)] = time.monotonic() + max(5.0, seconds)
+
+
+def _cool_provider(provider: str, seconds: float) -> None:
+    _PROVIDER_COOLDOWN[provider] = time.monotonic() + max(30.0, seconds)
+
+
 def _parse_pos_id(val: Any) -> Optional[int]:
     if isinstance(val, bool) or val is None:
         return None
@@ -847,54 +906,127 @@ async def _exec_tool(
         return {"ok": False, "error": f"Tool execution error: {type(exc).__name__}"}
 
 
-async def _call_groq(
+async def _call_llm(
     client: httpx.AsyncClient,
-    api_key: str,
-    models: List[str],
+    targets: List[Tuple[str, str, str, str]],
     messages: List[Dict[str, Any]],
     *,
     allow_tools: bool = True,
     tools_schema: Optional[List[Dict[str, Any]]] = None,
+    prefer_low_effort: bool = False,
 ) -> Tuple[Optional[Dict[str, Any]], str]:
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     active_tools = tools_schema if tools_schema is not None else _TOOLS_SCHEMA
     last_err = "AI service unavailable."
-    for model in models:
-        payload: Dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-            "temperature": 0.3,
-            "max_tokens": 1400 if "gpt-oss" in model else 900,
-        }
-        if allow_tools and active_tools:
-            payload["tools"] = active_tools
-            payload["tool_choice"] = "auto"
-        elif not allow_tools and active_tools:
-            payload["tools"] = active_tools
-            payload["tool_choice"] = "none"
-        if "gpt-oss" in model:
-            payload["reasoning_effort"] = "medium"
-        try:
-            r = await client.post(_GROQ_URL, headers=headers, json=payload, timeout=25.0)
-            if r.status_code == 429 or r.status_code >= 500:
-                last_err = f"Model busy (HTTP {r.status_code})"
+    now = time.monotonic()
+
+    ordered = [t for t in targets if not _is_cooled(t[0], t[3], now)]
+    if not ordered:
+        ordered = list(targets)
+        soonest = min(
+            max(_PROVIDER_COOLDOWN.get(t[0], 0.0), _MODEL_COOLDOWN.get((t[0], t[3]), 0.0))
+            for t in targets
+        )
+        wait_s = soonest - now
+        if 0.0 < wait_s <= 4.5:
+            await asyncio.sleep(wait_s)
+
+    shifted_from = ""
+    for attempt_pass in range(2):
+        hit_transient_429 = False
+        min_retry = 999.0
+        for provider, url, api_key, model in ordered:
+            if _PROVIDER_COOLDOWN.get(provider, 0.0) > time.monotonic():
                 continue
-            if r.status_code != 200:
-                last_err = f"AI request rejected (HTTP {r.status_code})"
+            if attempt_pass == 1 and _is_cooled(provider, model, time.monotonic()):
                 continue
+            headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+            payload: Dict[str, Any] = {
+                "model": model,
+                "messages": messages,
+                "temperature": 0.3,
+                "max_tokens": 1200 if "gpt-oss" in model else 850,
+            }
+            if allow_tools and active_tools:
+                payload["tools"] = active_tools
+                payload["tool_choice"] = "auto"
+            elif not allow_tools and active_tools:
+                payload["tools"] = active_tools
+                payload["tool_choice"] = "none"
+            if provider == "groq" and "gpt-oss" in model:
+                payload["reasoning_effort"] = "low" if (prefer_low_effort or attempt_pass == 1 or model.endswith("-20b")) else "medium"
             try:
-                data = r.json()
-            except ValueError:
-                last_err = "Invalid JSON from AI provider."
+                r = await client.post(url, headers=headers, json=payload, timeout=25.0)
+                if r.status_code in {401, 403}:
+                    _cool_provider(provider, 600.0)
+                    logger.warning("AI provider %s auth error (HTTP %d); shifting for 600s", provider, r.status_code)
+                    last_err = f"Provider {provider} unavailable (HTTP {r.status_code})"
+                    shifted_from = f"{provider}:{model}"
+                    continue
+                if r.status_code == 404:
+                    _cool_target(provider, model, 600.0)
+                    logger.warning("AI model %s:%s not found (404); cooling 600s", provider, model)
+                    last_err = f"Model unavailable ({model})"
+                    shifted_from = f"{provider}:{model}"
+                    continue
+                if r.status_code == 429:
+                    cooldown_s, is_daily = _parse_retry_after(r.headers, r.text)
+                    _cool_target(provider, model, cooldown_s)
+                    if not is_daily:
+                        hit_transient_429 = True
+                        min_retry = min(min_retry, cooldown_s)
+                    logger.info(
+                        "AI rate limit on %s:%s (429, %s, cooldown %.0fs); shifting",
+                        provider,
+                        model,
+                        "daily" if is_daily else "rpm/tpm",
+                        cooldown_s,
+                    )
+                    last_err = f"Model busy (HTTP 429)"
+                    shifted_from = f"{provider}:{model}"
+                    continue
+                if r.status_code >= 500:
+                    _cool_target(provider, model, 25.0)
+                    last_err = f"Model busy (HTTP {r.status_code})"
+                    shifted_from = f"{provider}:{model}"
+                    continue
+                if r.status_code != 200:
+                    if not allow_tools and active_tools and r.status_code == 400:
+                        payload.pop("tools", None)
+                        payload.pop("tool_choice", None)
+                        r2 = await client.post(url, headers=headers, json=payload, timeout=25.0)
+                        if r2.status_code == 200:
+                            r = r2
+                        else:
+                            last_err = f"AI request rejected (HTTP {r.status_code})"
+                            continue
+                    else:
+                        last_err = f"AI request rejected (HTTP {r.status_code})"
+                        continue
+                rem_req = r.headers.get("x-ratelimit-remaining-requests")
+                if rem_req is not None and str(rem_req).strip() == "0":
+                    _cool_target(provider, model, 300.0)
+                try:
+                    data = r.json()
+                except ValueError:
+                    last_err = "Invalid JSON from AI provider."
+                    continue
+                choices = data.get("choices") if isinstance(data, dict) else None
+                choice = choices[0] if isinstance(choices, list) and choices else {}
+                msg = choice.get("message") if isinstance(choice, dict) else None
+                if isinstance(msg, dict):
+                    if shifted_from:
+                        logger.info("AI auto-shifted %s -> %s:%s", shifted_from, provider, model)
+                    return msg, f"{provider}:{model}"
+            except httpx.HTTPError as exc:
+                _cool_target(provider, model, 15.0)
+                last_err = f"Network error: {type(exc).__name__}"
+                shifted_from = f"{provider}:{model}"
                 continue
-            choices = data.get("choices") if isinstance(data, dict) else None
-            choice = choices[0] if isinstance(choices, list) and choices else {}
-            msg = choice.get("message") if isinstance(choice, dict) else None
-            if isinstance(msg, dict):
-                return msg, model
-        except httpx.HTTPError as exc:
-            last_err = f"Network error: {type(exc).__name__}"
+        if attempt_pass == 0 and hit_transient_429 and min_retry <= 5.0:
+            await asyncio.sleep(min(4.5, max(1.0, min_retry)))
+            ordered = list(targets)
             continue
+        break
     return None, last_err
 
 
@@ -914,7 +1046,8 @@ async def _run_agent(
 ) -> None:
     cfg = router.config
     is_owner = bool((not is_anon) and user_id and user_id in cfg.owner_ids)
-    if not cfg.groq_api_key:
+    targets = _provider_targets(cfg)
+    if not targets:
         await router._send_temp(
             chat_id,
             f"<p>{pe('WARNING')} AI assistant is not configured yet.</p>",
@@ -996,7 +1129,6 @@ async def _run_agent(
         messages.extend(mem["turns"][-_MAX_MEM_TURNS:])
         messages.append({"role": "user", "content": clean_prompt})
 
-        models = _model_candidates(cfg.groq_model)
         final_text = ""
         tainted = bool(quoted_untrusted or mem["summary"] or mem.get("tainted"))
         visible_tools = [
@@ -1011,10 +1143,9 @@ async def _run_agent(
         allowed_tool_names = {str(t.get("function", {}).get("name") or "") for t in visible_tools}
 
         for round_idx in range(_MAX_TOOL_ROUNDS):
-            msg, meta = await _call_groq(
+            msg, meta = await _call_llm(
                 router.http,
-                cfg.groq_api_key,
-                models,
+                targets,
                 messages,
                 allow_tools=True,
                 tools_schema=visible_tools,
@@ -1095,30 +1226,21 @@ async def _run_agent(
                     "role": "tool",
                     "tool_call_id": tc_id,
                     "name": t_name,
-                    "content": json.dumps(res, ensure_ascii=False)[:3600],
+                    "content": json.dumps(res, ensure_ascii=False)[:2400],
                 })
         else:
             messages.append({
                 "role": "user",
                 "content": "Using only the tool results already collected above, write a clear, concise final answer right now.",
             })
-            synth_msg, synth_meta = await _call_groq(
+            synth_msg, synth_meta = await _call_llm(
                 router.http,
-                cfg.groq_api_key,
-                models,
+                targets,
                 messages,
                 allow_tools=False,
-                tools_schema=visible_tools,
+                tools_schema=[],
+                prefer_low_effort=True,
             )
-            if synth_msg is None:
-                synth_msg, synth_meta = await _call_groq(
-                    router.http,
-                    cfg.groq_api_key,
-                    models,
-                    messages,
-                    allow_tools=False,
-                    tools_schema=[],
-                )
             if synth_msg is None:
                 final_text = f"Could not summarize collected results: {synth_meta}"
             else:
@@ -1201,8 +1323,14 @@ async def _cmd_aimem(ctx: CommandContext) -> None:
     entry = _MEM.get((ctx.chat_id, ctx.user_id))
     turns = len(entry["turns"]) if entry else 0
     has_sum = bool(entry and entry["summary"])
+    now = time.monotonic()
+    targets = _provider_targets(ctx.router.config)
+    healthy = sum(1 for t in targets if not _is_cooled(t[0], t[3], now))
+    providers = list(dict.fromkeys("Cloudflare" if t[0] == "cf" else "Groq" for t in targets))
+    prov_str = " → ".join(providers) if providers else "None"
     await ctx.reply(
-        f"<p>{pe('INFO')} Active turns: <b>{turns}</b> · Compacted context: <b>{'Yes' if has_sum else 'No'}</b> · Auto-clear: <b>30m idle</b></p>",
+        f"<p>{pe('INFO')} Active turns: <b>{turns}</b> · Compacted context: <b>{'Yes' if has_sum else 'No'}</b> · Auto-clear: <b>30m idle</b><br>"
+        f"{pe('BOLT')} Routing: <b>{prov_str}</b> · Healthy models: <b>{healthy}/{len(targets)}</b></p>",
         rich=True,
     )
 
