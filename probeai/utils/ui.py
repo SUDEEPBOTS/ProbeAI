@@ -6,13 +6,87 @@ import secrets
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from .emoji import button, esc, pe, small_caps
+from .emoji import button, custom_emojis_active, esc, pe, small_caps
 
 _MD_LINK_RE = re.compile(r"\[([^\]\n]{1,120})\]\((https?://[^\s\)\"<>]{1,400})\)")
 _MD_BOLD_RE = re.compile(r"\*\*([^\n*]{1,300})\*\*")
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*([^\n*]{1,200})\*(?!\*)")
 _MD_CODE_RE = re.compile(r"`([^`\n]{1,240})`")
 _MD_FENCE_RE = re.compile(r"```(?:[A-Za-z0-9_+-]*)\n?(.*?)```", re.S)
+_EMOJI_TAG_RE = re.compile(r"\[\[([A-Z0-9_]{2,24})\]\]")
+_UNICODE_TO_PE: Dict[str, str] = {
+    "🚀": "FIRE",
+    "🔥": "FIRE",
+    "✨": "SPARKLES",
+    "💡": "SPARKLES",
+    "🤖": "BOT",
+    "✅": "CHECK",
+    "✔": "CHECK",
+    "❌": "CLOSE",
+    "🚫": "BAN_BLOCK",
+    "⚠️": "WARNING",
+    "⚠": "WARNING",
+    "🔍": "SEARCH",
+    "🔎": "SEARCH",
+    "⚡": "BOLT",
+    "⭐": "STAR",
+    "🌟": "STAR",
+    "📊": "STATS",
+    "📈": "TRENDING_UP",
+    "📦": "DATABASE",
+    "🔗": "LINK",
+    "⏱️": "TIMER",
+    "⏱": "TIMER",
+    "🕒": "CLOCK",
+    "🕐": "CLOCK",
+    "🛡️": "SHIELD",
+    "🛡": "SHIELD",
+    "🔒": "LOCK",
+    "🔓": "UNLOCK",
+    "🌐": "GLOBE",
+    "📝": "INFO",
+    "ℹ️": "INFO",
+    "ℹ": "INFO",
+    "🔧": "TERMINAL",
+    "⚙️": "SETTINGS",
+    "⚙": "SETTINGS",
+    "💬": "CHAT_BUBBLE",
+    "👤": "USER",
+    "👥": "USERS_GROUP",
+    "🏆": "TROPHY",
+    "👑": "CROWN",
+    "💎": "DIAMOND",
+    "🎯": "PLAY",
+    "📅": "CALENDAR",
+    "🔄": "REFRESH",
+    "📌": "PIN",
+    "📄": "LIST",
+    "📜": "RULES",
+    "📶": "PING",
+    "❓": "HELP_SUPPORT",
+    "📰": "INFO",
+    "👋": "SPARKLES",
+    "😊": "SPARKLES",
+    "😄": "SPARKLES",
+}
+_UNICODE_PE_RE = re.compile(
+    "|".join(re.escape(k) for k in sorted(_UNICODE_TO_PE.keys(), key=len, reverse=True))
+)
+
+
+def _apply_premium_emojis(escaped_html: str) -> str:
+    def _tag_sub(m: re.Match[str]) -> str:
+        key = m.group(1)
+        from .emoji import VERIFIED_EMOJIS
+
+        if key in VERIFIED_EMOJIS:
+            return pe(key)
+        return ""
+
+    out = _EMOJI_TAG_RE.sub(_tag_sub, escaped_html)
+    if custom_emojis_active():
+        out = _UNICODE_PE_RE.sub(lambda m: pe(_UNICODE_TO_PE[m.group(0)]), out)
+    return out
 
 
 def safe_http_url(url: str) -> str:
@@ -65,6 +139,7 @@ def md_to_safe_html(text: str) -> str:
     work = html.escape(work, quote=False)
     work = _MD_BOLD_RE.sub(r"<b>\1</b>", work)
     work = _MD_ITALIC_RE.sub(r"<i>\1</i>", work)
+    work = _apply_premium_emojis(work)
     for token, frag in placeholders:
         work = work.replace(token, frag)
     return work
