@@ -25,7 +25,31 @@ _BOLD_NUM_HEAD_RE = re.compile(
     r"^\*\*(?:\d+[.)]\s+|Step\s+\d+[:.)]\s+)[^\n*]{2,90}\*\*\s*$",
     re.I,
 )
-_HR_RE = re.compile(r"^(?:[-*_][ \t]*){3,}$")
+_HR_RE = re.compile(r"^(?:[-*_=][ \t]*){3,}$")
+_SETEXT_H_RE = re.compile(r"^={3,}\s*$")
+_HEADING_ICON_RULES: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:fast|speed|perf|performance|latency|quick|short|tldr|summary|answer)\b", re.I), "BOLT"),
+    (re.compile(r"\b(?:security|auth|safe|privacy|guard|shield|ssl|token)\b", re.I), "SHIELD"),
+    (re.compile(r"\b(?:search|find|lookup|news|check|fact|verify)\b", re.I), "SEARCH"),
+    (re.compile(r"\b(?:warn|warning|error|risk|cons|limit|issue|bug|avoid|never|caveat)\b", re.I), "WARNING"),
+    (re.compile(r"\b(?:github|repo|star|fork|release|source)\b", re.I), "DATABASE"),
+    (re.compile(r"\b(?:highlight|feature|key|core|main|overview|compare|vs)\b", re.I), "SPARKLES"),
+    (re.compile(r"\b(?:pro|pros|best|pick|when|tip|benefit|fayda|good|why|winner)\b", re.I), "CHECK"),
+    (re.compile(r"\b(?:api|http|curl|endpoint|rest|backend|django|fastapi|code|python|rust|js|dev|sql|db|server)\b", re.I), "TERMINAL"),
+    (re.compile(r"\b(?:stat|metric|number|benchmark|price|cost|data)\b", re.I), "STATS"),
+    (re.compile(r"\b(?:step|how|setup|install|guide|use|run)\b", re.I), "PLAY"),
+    (re.compile(r"\b(?:note|detail|extra|more|info|about|conclusion)\b", re.I), "INFO"),
+)
+
+
+def _decorate_heading(title_html: str) -> str:
+    if not title_html or not custom_emojis_active() or "<tg-emoji" in title_html:
+        return title_html
+    plain = re.sub(r"<[^>]+>", " ", title_html)
+    for pat, key in _HEADING_ICON_RULES:
+        if pat.search(plain):
+            return f"{pe(key)} {title_html}"
+    return f"{pe('LIST')} {title_html}"
 _QUOTE_RE = re.compile(r"^>\s?(.*)$")
 _BULLET_RE = re.compile(r"^[-*•]\s+(.*)$")
 _ORDERED_RE = re.compile(r"^\d+[.)]\s+(.*)$")
@@ -439,21 +463,27 @@ def _render_blocks(
             if inner_blocks:
                 if allow_details and summary_html:
                     inner_joined = "".join(inner_blocks)
-                    blocks.append(stash_fn(f"<details><summary>{summary_html}</summary>{inner_joined}</details>"))
+                    blocks.append(stash_fn(f"<details><summary>{_decorate_heading(summary_html)}</summary>{inner_joined}</details>"))
                 else:
                     if summary_html:
-                        blocks.append(f"<h4>{summary_html}</h4>")
+                        blocks.append(f"<h4>{_decorate_heading(summary_html)}</h4>")
                     blocks.extend(inner_blocks)
             continue
         if ph_re.fullmatch(ln):
             blocks.append(ln)
             i += 1
             continue
+        if i + 1 < len(lines) and _SETEXT_H_RE.match(lines[i + 1].strip()) and not _HR_RE.match(ln):
+            title_html = _render_inline(ln, stash_fn)
+            if title_html:
+                blocks.append(f"<h4>{_decorate_heading(title_html)}</h4>")
+            i += 2
+            continue
         hm = _HEADING_RE.match(ln)
         if hm:
             title_html = _render_inline(hm.group(2).strip(), stash_fn)
             if title_html:
-                blocks.append(f"<h4>{title_html}</h4>")
+                blocks.append(f"<h4>{_decorate_heading(title_html)}</h4>")
             i += 1
             continue
         if _BOLD_NUM_HEAD_RE.match(ln):

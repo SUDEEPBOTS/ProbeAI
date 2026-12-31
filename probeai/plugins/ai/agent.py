@@ -534,8 +534,11 @@ def _provider_targets(cfg: Any) -> List[Tuple[str, str, str, str]]:
         for m in chain:
             if m:
                 groq_targets.append(("groq", _GROQ_URL, cfg.groq_api_key, m))
-    if getattr(cfg, "ai_provider_order", "cf_first") == "groq_first":
-        return groq_targets + cf_targets
+    order = getattr(cfg, "ai_provider_order", "groq_first")
+    if order == "groq_first":
+        groq_smart = [t for t in groq_targets if not t[3].endswith("-20b")]
+        groq_small = [t for t in groq_targets if t[3].endswith("-20b")]
+        return groq_smart + cf_targets + groq_small
     return cf_targets + groq_targets
 
 
