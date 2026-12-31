@@ -210,12 +210,13 @@ async def _cb_mail(ctx: CallbackContext) -> None:
     if ctx.user_id not in cfg.owner_ids:
         await ctx.answer("Owner only.", show_alert=True)
         return
-    if ctx.is_group:
-        await ctx.answer("Use private chat for email actions.", show_alert=True)
-        return
     parts = ctx.data.split(":", 2)
     action = parts[1] if len(parts) > 1 else ""
     arg = parts[2] if len(parts) > 2 else ""
+
+    if action in {"inbox", "sent"} and ctx.is_group:
+        await ctx.answer("Use private chat to view emails.", show_alert=True)
+        return
 
     if action == "inbox":
         await ctx.answer("Refreshing inbox...")
@@ -282,7 +283,7 @@ async def _cb_mail(ctx: CallbackContext) -> None:
 
 
 def setup(registry: PluginRegistry) -> None:
-    registry.command("mail", description="Draft and send an email (owner DM only)", owner_only=True, dm_only=True)(_cmd_mail)
+    registry.command("mail", description="Draft and send an email (owner only)", owner_only=True)(_cmd_mail)
     registry.command("sent", description="View sent emails & delivery status (owner DM only)", owner_only=True, dm_only=True)(_cmd_sent)
     registry.command("inbox", description="Check received email replies (owner DM only)", owner_only=True, dm_only=True)(_cmd_inbox)
     registry.command("readmail", description="Read a received email by ID (owner DM only)", owner_only=True, dm_only=True)(_cmd_readmail)
